@@ -116,7 +116,6 @@ final class AudioLink {
                                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
                         .setBufferSizeInBytes(bufBytes)
                         .setTransferMode(AudioTrack.MODE_STREAM)
-                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
                         .build();
                 int bufFrames = Math.max(1, track.getBufferSizeInFrames());
                 int target = Math.min(rate * TARGET_MS / 1000, Math.max(1, bufFrames / 2));
