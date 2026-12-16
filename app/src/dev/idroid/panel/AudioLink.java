@@ -51,6 +51,40 @@ final class AudioLink {
     private volatile int latencyMs;
 
     /**
+     * The audio link lives for as long as the guest system does, not for as long as the
+     * panel Activity is on screen. The guest keeps running in the background under
+     * BackgroundService (its timers, notifications and audio all continue), so cutting
+     * this link in Activity.onStop left the guest playing into a closed pipe: no sound
+     * after the user switched to another Android app. One process-wide instance is kept
+     * and reused across Activity recreation; start() is idempotent, so returning to the
+     * panel does not open a second reader on the same socket. It is stopped only when the
+     * guest system actually ends (Power Off, restart, crash or a device switch).
+     */
+    private static volatile AudioLink live;
+
+    /** The process-wide link, created on first use and reused across panel recreations. */
+    static AudioLink obtain() {
+        AudioLink a = live;
+        if (a == null || !a.isRunning() || a.thread == null || !a.thread.isAlive()) {
+            a = new AudioLink();
+            live = a;
+        }
+        return a;
+    }
+
+    /** Stops and forgets the process-wide link when the guest system ends. */
+    static void stopLive() {
+        AudioLink a = live;
+        if (a == null) return;
+        a.stop();
+        live = null;
+    }
+
+    private boolean isRunning() {
+        return running;
+    }
+
+    /**
      * Current end-to-end speaker output latency in milliseconds while audio is actively playing,
      * or 0 while silent. Used by HapticLink to keep concurrent haptics aligned with sound.
      */

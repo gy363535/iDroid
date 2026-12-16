@@ -791,7 +791,7 @@ public final class MainActivity extends Activity {
         // PanelLink's connect handshake never sends its default (ring=true) ahead
         // of the actual Android ringer mode (#1103).
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
-        final AudioLink startSound = new AudioLink();
+        final AudioLink startSound = AudioLink.obtain();
         sound = startSound;
         syncMacDisplay();
         new Thread(() -> {  // (it looks for a running system at its panel socket first)
@@ -896,6 +896,9 @@ public final class MainActivity extends Activity {
                 android.os.SystemClock.sleep(2000);
                 if (boot != Kernel.generation()) return;
                 if (!Kernel.ended()) continue;
+                // The guest system is gone for good: now, and only now, close its audio
+                // link. It stays up while the guest runs on in the background.
+                AudioLink.stopLive();
                 Kernel.report(boot, BackgroundService::stop);  // this boot's system is gone
                 if (owner.get() == null) return;
                 String why = Kernel.why(app);
@@ -1053,7 +1056,10 @@ public final class MainActivity extends Activity {
         if (mac || watch) audio.unregisterAudioDeviceCallback(deviceCallback);
         unregisterReceiver(ringerMode);
         if (volume != null) volume.stop();
-        if (sound != null) sound.stop();
+        // The guest keeps running in the background (BackgroundService), so its audio
+        // link must stay up too: cutting it here made the guest play into a closed pipe
+        // and left the phone silent after switching to another Android app. The link is
+        // process-wide (AudioLink.obtain) and is stopped when the guest system ends.
         link.stop();
         if (homeReady != null) homeReady.stop();
         if (macExternal != null) macExternal.stop();
