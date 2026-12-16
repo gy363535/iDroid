@@ -110,6 +110,12 @@ final class PanelLink {
         return !running;
     }
 
+    /** Whether this link currently has a socket to the guest. False in the background, where
+     *  onStop closed it and left an unstarted link: input sent then would just be dropped. */
+    boolean connected() {
+        return running && socket != null;
+    }
+
     void stop() {
         HostSocket s;
         Thread r, w;
@@ -231,6 +237,29 @@ final class PanelLink {
 
     private void sendRinger() {  // the telephony page's Ringer key, down at ring
         send(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(ringer ? 1 : 0).putInt(0));
+    }
+
+    /**
+     * Carries the phone's ring/silent switch to a guest that keeps running in the background,
+     * where onStop has closed this panel link and left an unstarted one. A short-lived,
+     * control-only connection to the same panel socket sends the telephony ringer key and asks
+     * for no display frames. The guest holds the switch as global state (g_ringer_on) and
+     * ignores a repeat of the current position (#1103), so the change sticks after this
+     * connection closes. No display stream is kept active by it.
+     */
+    static void sendRingerToGuest(android.content.Context c, boolean ring) {
+        File path = socketPath(c);
+        if (!path.exists()) return;  // no guest listening (off, or switching devices)
+        new Thread(() -> {
+            try (HostSocket s = HostSocket.connect(path)) {
+                OutputStream out = s.getOutputStream();
+                out.write(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0).array());
+                out.write(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(ring ? 1 : 0).putInt(0).array());
+                out.flush();
+            } catch (IOException ignored) {
+                // The guest went away between the check and the connect; the next change retries.
+            }
+        }, "ringer-control").start();
     }
 
     /** A wheel's turn (a watch's Digital Crown), in a scroll event's units. */

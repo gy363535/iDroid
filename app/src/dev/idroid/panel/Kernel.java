@@ -578,6 +578,12 @@ final class Kernel {
             synchronized (Kernel.class) {
                 if (process != p) return;  // an old watcher must not stop a newer boot's listener
                 closeVideo();  // includes an unexpected exit, with no reboot marker
+                // The guest process is gone, however it ended (halt, restart or crash), and
+                // this watcher still owns the current process. Retire the process-wide audio
+                // reader here too: a crash need not go through shutdown()/onEnd, and it can
+                // happen after the Activity's boot watcher has timed out. The process check
+                // above keeps an old boot's watcher from stopping a newer boot's reader.
+                AudioLink.stopLive();
             }
             boolean restart;
             synchronized (bootLock) {
@@ -608,6 +614,10 @@ final class Kernel {
 
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
+        // Every process-owned termination path reaches here, including Kernel.restart() from
+        // BackgroundService when the panel is swiped away with shut-down-on-remove enabled.
+        // That path bypasses onEnd and switchTo, so close the speaker reader here as well.
+        AudioLink.stopLive();
         BackgroundService.stop();
         WifiLink.stop();
         ExitReport.finish();

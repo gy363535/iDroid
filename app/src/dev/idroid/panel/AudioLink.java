@@ -119,6 +119,17 @@ final class AudioLink {
         return latencyMs;
     }
 
+    /**
+     * The latency accessor HapticLink binds to. It follows whichever link is currently live,
+     * so reapplyEffects() swapping the reader for a new one keeps haptics in sync with sound
+     * instead of reading zero from the retired instance.
+     */
+    static int liveLatencyMs() {
+        AudioLink a;
+        synchronized (AudioLink.class) { a = live; }
+        return a == null ? 0 : a.outputLatencyMs();
+    }
+
     /** Whether the user opted in to system audio effects (normal mixer) for guest audio. */
     private boolean systemAudioEffects() {
         return app != null && Device.current(app) == Device.PHONE

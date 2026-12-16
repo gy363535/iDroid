@@ -65,6 +65,9 @@ public final class MainActivity extends Activity {
     private BootHelp bootHelp;
     private boolean watch;
     private boolean mac;
+    // Setup can finish this Activity before onStart ever registers the receiver. Only
+    // unregister what was actually registered, or the first launch crashes in onDestroy.
+    private boolean ringerRegistered;
     private android.widget.FrameLayout macRoot;
     private int lastDensityDpi;
     private MacControls macControls;
@@ -850,7 +853,9 @@ public final class MainActivity extends Activity {
             if (state == Kernel.State.RUNNING && Kernel.started()) watchBoot(app);
         }, "boot").start();
         if (!isInPictureInPictureMode()) openCameraLink();
-        haptics = HapticLink.open(this, startSound::outputLatencyMs);
+        // Follow the live reader, not this boot thread's local instance: changing the effects
+        // switch replaces the reader, and haptics must keep reading the new one's latency.
+        haptics = HapticLink.open(this, AudioLink::liveLatencyMs);
         volume = new VolumeLink(new java.io.File(Kernel.home(this), "volume.sock").getPath(),
                 this::onGuestVolume, mac ? this::syncMacVolume : this::decideReturn);
         linkDecided = false;  // the answer comes with this connection, before one of its records
@@ -860,8 +865,11 @@ public final class MainActivity extends Activity {
         if (mac || watch) audio.registerAudioDeviceCallback(deviceCallback, volumeHandler);
         volumeHandler.postDelayed(volumePoll, 1000);
         android.content.IntentFilter ringer = new android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(ringerMode, ringer);
+        if (!ringerRegistered) {
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(ringerMode, ringer);
+            ringerRegistered = true;
+        }
         if (macExternal != null) macExternal.start();
         if (Device.current(this) == Device.PHONE) motionLink = MotionLink.start(this);
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
@@ -876,7 +884,16 @@ public final class MainActivity extends Activity {
     private final android.content.BroadcastReceiver ringerMode = new android.content.BroadcastReceiver() {
         @Override
         public void onReceive(android.content.Context context, android.content.Intent intent) {
-            link.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
+            boolean ring = audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL;
+            // In the foreground the panel link carries the switch on its live connection.
+            if (link.connected()) {
+                link.ringer(ring);
+            } else {
+                // In the background onStop closed that link. The guest still runs and must
+                // follow Android's silent/vibrate switch, so send it over a control-only
+                // connection instead of dropping it into an unstarted link's queue.
+                PanelLink.sendRingerToGuest(getApplicationContext(), ring);
+            }
         }
     };
 
@@ -1083,7 +1100,10 @@ public final class MainActivity extends Activity {
         if (visible == self) visible = null;
         self.clear();
         if (Kernel.onEnd == end) Kernel.onEnd = null;
-        unregisterReceiver(ringerMode);
+        if (ringerRegistered) {
+            unregisterReceiver(ringerMode);
+            ringerRegistered = false;
+        }
         if (camera != null) { camera.close(); camera = null; }
         if (mac && isFinishing()) MacExternalDisplay.setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY);
         super.onDestroy();

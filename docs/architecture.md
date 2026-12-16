@@ -227,12 +227,17 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   instance, bound to the boot's socket path, keeps playing while iDroid is in the Android
   background or the screen is locked (the guest itself keeps running under `BackgroundService`).
   It is reused across Activity recreation and replaced when the boot path changes, so a
-  restart or device switch never leaves a stale reader. It is closed only when the guest
-  system ends — clean shut down/restart (`Kernel.onEnd`), a failed boot (the boot watcher), or
-  a device switch (`Kernel.switchTo`). The ring/silent receiver also stays active in the
-  background so Android's silent/vibrate changes still reach iOS. iOS controls its own volume
-  with the volume keys, and Android's media volume scales on top. An opt-in setting routes
-  this track through the normal mixer so OEM effects (Dolby, spatial audio) can attach.
+  restart or device switch never leaves a stale reader. It is closed on every path that ends
+  the guest process: clean shut down/restart (`Kernel.onEnd` and `Kernel.watchEnd`), a crash
+  (the process-identity-checked part of `Kernel.watchEnd`, and the boot watcher), an app-side
+  restart such as shutting down on task removal (`Kernel.shutdown`), and a device switch
+  (`Kernel.switchTo`). The ring/silent receiver stays active in the background; with the panel
+  link closed there, it sends the switch to the guest over a short control-only connection to
+  the panel socket, so Android's silent/vibrate changes still reach iOS without streaming any
+  display frames. iOS controls its own volume with the volume keys, and Android's media volume
+  scales on top. An opt-in setting routes this track through the normal mixer so OEM effects
+  (Dolby, spatial audio) can attach; changing it rebuilds the live reader, and haptics follow
+  the current reader's latency so they stay in sync.
 - **Haptics (`HapticLink.java`).** iOS synthesizes its haptics as a waveform and plays it on an
   audio device with the UID `Actuator`, which the speaker's driver has too (`guest/audio`). The
   driver opens `/dev/idroid-haptic` while iOS runs that device, and `ikernel` connects it to
