@@ -66,14 +66,25 @@ final class AudioLink {
      */
     private static AudioLink live;  // guarded by AudioLink.class
     private File livePath;          // the boot's socket path this instance was created for
+    private int boot = Integer.MIN_VALUE;  // the generation whose guest this reader serves
 
-    /** The process-wide link for path: created once, reused while it still serves this boot. */
+    /** The process-wide link for path, bound to the current boot's generation. */
     static synchronized AudioLink obtain(android.content.Context app, File path) {
+        return obtain(app, path, Kernel.generation());
+    }
+
+    /**
+     * The process-wide link for path and boot. A reader is tied to the generation it was
+     * acquired for, so a guest that is on its way out can only retire its own reader — never
+     * one already captured for the boot that replaces it.
+     */
+    static synchronized AudioLink obtain(android.content.Context app, File path, int boot) {
         AudioLink a = live;
-        if (a == null || !a.isRunning() || !path.equals(a.livePath)) {
+        if (a == null || !a.isRunning() || !path.equals(a.livePath) || a.boot != boot) {
             if (a != null) a.stop();  // a stale link from a previous boot/device
             a = new AudioLink();
             a.livePath = path;
+            a.boot = boot;
             live = a;
         }
         return a;
@@ -84,6 +95,18 @@ final class AudioLink {
         AudioLink a = live;
         if (a == null) return;
         live = null;  // forget first: a concurrent obtain() must not be handed a dying link
+        a.stop();
+    }
+
+    /**
+     * Retire the reader only if it still serves boot. An exiting guest must not stop a
+     * reader that has already been captured for the boot replacing it: that reader's start()
+     * would then find running == false and silently leave the new guest without sound.
+     */
+    static synchronized void stopLive(int boot) {
+        AudioLink a = live;
+        if (a == null || a.boot != boot) return;
+        live = null;
         a.stop();
     }
 

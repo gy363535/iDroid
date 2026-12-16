@@ -581,9 +581,11 @@ final class Kernel {
                 // The guest process is gone, however it ended (halt, restart or crash), and
                 // this watcher still owns the current process. Retire the process-wide audio
                 // reader here too: a crash need not go through shutdown()/onEnd, and it can
-                // happen after the Activity's boot watcher has timed out. The process check
-                // above keeps an old boot's watcher from stopping a newer boot's reader.
-                AudioLink.stopLive();
+                // happen after the Activity's boot watcher has timed out. Retire by boot
+                // identity: the process check above keeps an old watcher out, and this keeps
+                // an exiting guest from stopping a reader already captured for its
+                // replacement (whose start() would then silently find running == false).
+                AudioLink.stopLive(boot);
             }
             boolean restart;
             synchronized (bootLock) {
