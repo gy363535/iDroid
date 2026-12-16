@@ -1,0 +1,6 @@
+12-17 01:05:18.755 I/iDroidRinger(21451): service receiver: RINGER_MODE_CHANGED ring=false (panel in background, guest audio alive)
+12-17 01:05:18.755 I/iDroidRinger(21451): ringerChanged ring=false cached for handshake
+12-17 01:05:18.756 I/iDroidRinger(21451): control frame delivered to guest: ring=false (NO_PICTURES + Ringer key, no display stream)
+12-17 01:05:21.130 I/iDroidRinger(21451): service receiver: RINGER_MODE_CHANGED ring=true (panel in background, guest audio alive)
+12-17 01:05:21.130 I/iDroidRinger(21451): ringerChanged ring=true cached for handshake
+12-17 01:05:21.131 I/iDroidRinger(21451): control frame delivered to guest: ring=true (NO_PICTURES + Ringer key, no display stream)
