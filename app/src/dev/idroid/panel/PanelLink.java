@@ -25,6 +25,7 @@ final class PanelLink {
     private static final int WHEEL = 0x52434449;  // 'IDCR'
     private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
+    private static final int SLEEP = 0x4C534449;  // 'IDSL': guest display power (direct, not a HID key)
     private static final int SENSOR_RATE = 0x52534449;  // 'IDSR'
     private static final int SENSOR = 0x4E534449;       // 'IDSN'
     private static final int DEVICE_MOTION = 0x4D444449;  // 'IDDM'
@@ -262,6 +263,86 @@ final class PanelLink {
 
     private void sendRinger() {  // the telephony page's Ringer key, down at ring
         send(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(ringer ? 1 : 0).putInt(0));
+    }
+
+    /**
+     * A HID key tap (down then up) to a guest running in the background. Uses a short-lived,
+     * control-only connection that asks for no display frames, so it works after onStop closed
+     * the panel link and needs no Activity on screen. This is the transport behind the desktop
+     * widget's play controls and background power saving (the guest's side button).
+     */
+    static void controlTap(android.content.Context c, int page, int usage) {
+        File path = socketPath(c);
+        if (!path.exists()) return;  // no guest listening (off, or switching devices)
+        new Thread(() -> {
+            try (HostSocket s = HostSocket.connect(path)) {
+                OutputStream out = s.getOutputStream();
+                out.write(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0).array());
+                out.write(packet(KEY).putInt(page).putInt(usage).putInt(1).putInt(0).array());
+                out.write(packet(KEY).putInt(page).putInt(usage).putInt(0).putInt(0).array());
+                out.flush();
+                android.util.Log.i("iDroidControl", "key tap: page=" + page + " usage=" + usage);
+            } catch (IOException ignored) {
+                // The guest went away between the check and the connect; the next action retries.
+            }
+        }, "control-key").start();
+    }
+
+    /**
+     * Puts the guest's built-in display to sleep or wakes it, over a short control-only
+     * connection that works after onStop closed the panel link. Unlike a HID power key (which
+     * iDroid's no-lock-screen design ignores), this drives the IOMobileFramebuffer power state
+     * directly: iOS stops presenting frames while asleep, so the idle GPU host stops burning
+     * CPU while the guest keeps playing music through the still-live audio link. Idempotent —
+     * callers read the current state first via guestScreenOn.
+     */
+    static void panelPower(android.content.Context c, final boolean sleep) {
+        File path = socketPath(c);
+        if (!path.exists()) return;  // no guest listening (off, or switching devices)
+        new Thread(() -> {
+            try (HostSocket s = HostSocket.connect(path)) {
+                OutputStream out = s.getOutputStream();
+                out.write(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0).array());
+                if (sleep) {
+                    // Display power alone only hides the host's copy: a music app in the
+                    // guest's foreground keeps Core Animation at ~120 frames/s and the idle
+                    // GPU host still burns CPU. A HOME key sends that app to the background,
+                    // where iOS suspends its UI renders (measured ~120 -> ~12 frames/s) while
+                    // audio keeps playing through the independent AudioLink. Do this BEFORE
+                    // the display power request so both land in one control connection.
+                    out.write(packet(KEY).putInt(PAGE_CONSUMER).putInt(USAGE_HOME).putInt(1).putInt(0).array());
+                    out.write(packet(KEY).putInt(PAGE_CONSUMER).putInt(USAGE_HOME).putInt(0).putInt(0).array());
+                    android.util.Log.i("iDroidPowerSave", "guest HOME: app backgrounded for power save");
+                }
+                out.write(packet(SLEEP).putInt(sleep ? 1 : 0).putInt(0).putInt(0).putInt(0).array());
+                out.flush();
+                android.util.Log.i("iDroidPowerSave", "panel power: sleep=" + sleep
+                        + " (IDSL, no display stream)");
+            } catch (IOException ignored) {
+                // Guest went away between the check and the connect; the next action retries.
+            }
+        }, "panel-power").start();
+    }
+
+    /**
+     * Reads the guest's current screen-on state over a short control connection. A server's
+     * first message is POWER (hostlink.h), whose first int is non-zero while iOS's screen is on.
+     * Knowing this before sending a side-button tap keeps the toggle idempotent: we never wake
+     * a guest we meant to put to sleep, or sleep one we meant to wake. Null when unreadable.
+     */
+    static Boolean guestScreenOn(android.content.Context c) {
+        File path = socketPath(c);
+        if (!path.exists()) return null;
+        try (HostSocket s = HostSocket.connect(path)) {
+            s.setSoTimeout(600);
+            DataInputStream in = new DataInputStream(s.getInputStream());
+            byte[] header = new byte[16];
+            in.readFully(header);
+            ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
+            if (h.getInt() == POWER) return h.getInt() != 0;
+        } catch (IOException | RuntimeException ignored) {
+        }
+        return null;
     }
 
     /**

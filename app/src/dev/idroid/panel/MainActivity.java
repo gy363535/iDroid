@@ -181,6 +181,7 @@ public final class MainActivity extends Activity {
             return;
         }
         displayManager = getSystemService(DisplayManager.class);
+        MusicWidget.startTicking(this);  // live now-playing widget: avatar, title, synced lyrics
         BatteryLink.start(this);  // the phone's battery, for the iOS running here
         TorchLink.start(this);    // the phone's camera LED, for the iOS running here
         if (Device.current(this).ios()) WifiLink.start(this);
@@ -192,6 +193,7 @@ public final class MainActivity extends Activity {
             // whose generation check skips a clean end. A restart's next onStart obtains a
             // fresh link bound to the new boot's socket path.
             AudioLink.stopLive();
+            BackgroundPowerSave.onGuestEnd(Kernel.generation());
             if (!restart) {
                 runOnUiThread(this::finishAndRemoveTask);
                 return;
@@ -717,6 +719,10 @@ public final class MainActivity extends Activity {
         applyPanelBrightness();
         applyImmersiveMode();
         syncPerformanceOverlay(isInPictureInPictureMode());
+        // Returning to the panel from Android: wake the guest for whichever away-path dimmed it.
+        // Pairs with the onPause/onWindowFocusChanged(false)/onStop triggers; the latch makes
+        // this idempotent if several resume callbacks fire for one switch.
+        BackgroundPowerSave.onForeground(getApplicationContext());
     }
 
     @Override
@@ -730,6 +736,11 @@ public final class MainActivity extends Activity {
         if (mic != null) mic.focus(false);
         pendingQuickActions = false;
         if (quickActions != null) quickActions.setActive(false);
+        // Any path that takes the panel to Android must trigger power saving — not just onStop.
+        // HOME key, gesture navigation, notification shade, split screen, or an iOS mis-touch
+        // that reshuffles the Activity state can stop at onPause. The latch in
+        // BackgroundPowerSave makes this safe to call alongside onStop/onWindowFocusChanged.
+        BackgroundPowerSave.onBackground(getApplicationContext());
         super.onPause();
     }
 
@@ -778,10 +789,17 @@ public final class MainActivity extends Activity {
                 quickActions.show();
             }
             applyImmersiveMode();
+            // Focus regained without a full onResume (e.g. returning from shade/split screen):
+            // wake a guest dimmed on the way out. Idempotent via BackgroundPowerSave's latch.
+            BackgroundPowerSave.onForeground(getApplicationContext());
         } else {
             returnKey.cancel();
             if (macControls != null) scheduleKeyRelease();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
+            // Losing window focus is the earliest, most reliable "Android is in front" signal:
+            // it also fires for the HOME key and gesture navigation where onStop may be delayed
+            // or skipped. The latch in BackgroundPowerSave collapses this with onPause/onStop.
+            BackgroundPowerSave.onBackground(getApplicationContext());
         }
     }
 
@@ -815,6 +833,9 @@ public final class MainActivity extends Activity {
             if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
             if (state != Kernel.State.FAILED) {
                 startLink.start(PanelLink.socketPath(app));
+                // Back on the panel: wake a guest we dimmed when the panel went to Android.
+                // Its audio was never stopped, so playback resumes without a gap.
+                BackgroundPowerSave.onForeground(app);
                 // Acquire the speaker reader only for a confirmed boot and bind it to that
                 // boot's generation. Acquiring it before Kernel.boot() left a reader captured
                 // for the old guest: if that guest exited during boot, watchEnd retired it and
@@ -1045,6 +1066,16 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        // The panel is going to the Android side. If the user opted in, let the guest's
+        // screen sleep so iOS stops presenting frames (the idle GPU host is the main power
+        // cost) while its music, timers and notifications carry on over the still-live
+        // audio link. Deferred so a quick switch-back never flashes the guest's display.
+        final android.content.Context appCtx = getApplicationContext();
+        BackgroundPowerSave.onBackground(appCtx);
+        // Offer the battery tip once, the first time they leave for Android while the guest
+        // is playing. A notification is used: the Activity is no longer visible at this point.
+        if (AudioLink.liveLatencyMs() > 0 && Device.current(appCtx) == Device.PHONE)
+            PowerSaveOffer.maybeShow(appCtx);
         if (mic != null) { mic.focus(false); mic = null; }
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);

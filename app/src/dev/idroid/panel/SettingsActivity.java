@@ -395,6 +395,19 @@ public final class SettingsActivity extends Activity {
                         AudioLink.reapplyEffects(getApplicationContext());
                         button.post(this::render);
                     });
+            // Background music power saving: when the panel goes to Android while a guest is
+            // playing, put its screen to sleep (HOME backgrounds the app, IDSL powers the
+            // display) so rendering stops while audio keeps going through the live link. The
+            // guest keeps playing; only its idle display/UI rendering is cut.
+            boolean psOn = prefs.getBoolean(BackgroundPowerSave.ENABLED, false);
+            ui.switchRow(g, getString(R.string.settings_powersave),
+                    getString(psOn ? R.string.settings_powersave_on : R.string.settings_powersave_off), psOn,
+                    (button, checked) -> {
+                        prefs.edit().putBoolean(BackgroundPowerSave.ENABLED, checked).apply();
+                        BackgroundPowerSave.markOffered(getApplicationContext());
+                        if (checked) showPowerSaveGuide();
+                        button.post(this::render);
+                    });
         }
         if (current == Device.WATCH) {
             // On a wrist by default: a watch on its charger shows Nightstand mode when left alone.
@@ -594,6 +607,26 @@ public final class SettingsActivity extends Activity {
             modes[which].save(this);
             render();
         });
+    }
+
+    /** Explains the background power saving switch and offers to add the live lyric widget. */
+    private void showPowerSaveGuide() {
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.settings_powersave)
+                .setMessage(R.string.settings_powersave_detail)
+                .setPositiveButton(R.string.powersave_offer_action, (d, w) -> {
+                    PowerSaveOffer.pinWidget(getApplicationContext());
+                    try {
+                        // MIUI hides the standard pin request; open the widget picker directly.
+                        Intent picker = new Intent("com.miui.personalassistant.action.PICKER_HOME");
+                        picker.setPackage("com.miui.personalassistant");
+                        startActivity(picker);
+                    } catch (ActivityNotFoundException | SecurityException ignored) {
+                        // Stock Android already showed its own pin-confirmation dialog.
+                    }
+                })
+                .setNegativeButton(android.R.string.ok, null)
+                .show();
     }
 
     /** Edits the serial number reported to the guest OS (Settings > General > About). */

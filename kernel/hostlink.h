@@ -53,6 +53,11 @@
 //     a reference frame with z vertical to the device's axes), f32 rotation rate x, y, z
 //     (radians a second, without the gyro's bias), f32 user acceleration x, y, z (g, without
 //     gravity, as the accelerometer's), u32 0;
+//   guest display power: u32 'IDSL', u32 sleep (1: sleep, 0: wake), then zeros. Drives the
+//     built-in panel's power state directly (IOMobileFramebuffer's RequestPowerChange): while
+//     asleep iOS stops presenting frames, so the idle GPU host stops burning CPU, while audio
+//     and timers in the guest keep running. Unlike the 'IDKY' power key, this is not ignored by
+//     iDroid's no-lock-screen design.
 //   which pictures it takes: u32 'IDNP', u32 1, then zeros: none that the GPU's host shows
 //     itself (the display link, kernel/display_link.h), which the app that shows those has
 //     no use for. With u32 0, every picture again;
@@ -172,6 +177,10 @@ struct TorchSession {
 // The panel is switched on or off (it starts on).
 void power(bool on);
 void brightness(uint32_t slider);
+
+// Registered by the guest's IOMobileFramebuffer owner: applies an 'IDSL' display-power
+// request to the built-in panel (sleep/wake it). Null until that owner initializes.
+void set_panel_sleep_callback(void (*callback)(bool sleep));
 
 // How often iOS wants a motion sensor's samples (microseconds between them, 0: none).
 void sensor_interval(Sensor sensor, uint32_t us);

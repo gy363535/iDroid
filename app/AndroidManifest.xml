@@ -148,5 +148,19 @@
                 <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
             </intent-filter>
         </provider>
+        <!-- Live now-playing widget: cover, avatar and synced lyrics from the playing guest. -->
+        <receiver
+            android:name=".MusicWidget"
+            android:exported="false"
+            android:label="@string/widget_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/music_widget_info" />
+        </receiver>
+        <!-- Receives the accept/decline actions of the one-shot power-saving tip. -->
+        <receiver android:name=".PowerSaveOffer$OfferReceiver" android:exported="false" />
     </application>
 </manifest>

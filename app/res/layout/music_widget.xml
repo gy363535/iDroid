@@ -1,0 +1,166 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <!-- Dynamic rounded/gradient card, painted from the album art's dominant colour. -->
+    <ImageView
+        android:id="@+id/widget_card_bg"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:scaleType="fitXY"
+        android:contentDescription="@null" />
+
+    <LinearLayout
+        android:id="@+id/widget_content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="9dp"
+        android:paddingBottom="7dp">
+
+        <!-- Row 1: track info (left) + compact vinyl record with cover (right).
+             Kept short on purpose: the lyric block below must keep most of the height. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="62dp"
+            android:orientation="horizontal"
+            android:gravity="center_vertical">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical"
+                android:paddingEnd="8dp">
+
+                <TextView
+                    android:id="@+id/widget_title"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:singleLine="true"
+                    android:ellipsize="end"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/widget_artist"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:singleLine="true"
+                    android:ellipsize="end"
+                    android:textColor="#B3FFFFFF"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <!-- Vinyl: concentric rings + a larger round cover in the middle. Held within the
+                 fixed 62dp row so it never overlaps the title above or the lyrics below. -->
+            <FrameLayout
+                android:layout_width="60dp"
+                android:layout_height="60dp">
+
+                <ImageView
+                    android:id="@+id/widget_vinyl"
+                    android:layout_width="60dp"
+                    android:layout_height="60dp"
+                    android:src="@drawable/vinyl_disc"
+                    android:contentDescription="@null" />
+
+                <ImageView
+                    android:id="@+id/widget_cover"
+                    android:layout_width="44dp"
+                    android:layout_height="44dp"
+                    android:layout_gravity="center"
+                    android:scaleType="centerCrop"
+                    android:src="@drawable/ic_launcher_foreground"
+                    android:contentDescription="@string/widget_name" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <!-- Row 2: three lyric lines. Fills ALL remaining height and is centred vertically so
+             the active line is always on screen even when the widget is resized smaller. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:orientation="vertical"
+            android:gravity="center_vertical">
+
+            <TextView
+                android:id="@+id/widget_lyric"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:textColor="#FFFFFFFF"
+                android:textSize="20sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/widget_lyric_2"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:textColor="#9BFFFFFF"
+                android:textSize="14sp" />
+
+            <TextView
+                android:id="@+id/widget_lyric_3"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:singleLine="true"
+                android:ellipsize="end"
+                android:textColor="#6EFFFFFF"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <!-- Row 3: transport controls. -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical|center_horizontal"
+            android:paddingTop="4dp">
+
+            <ImageButton
+                android:id="@+id/widget_like"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="@drawable/widget_btn"
+                android:src="@drawable/ic_widget_like"
+                android:contentDescription="@string/widget_like" />
+
+            <ImageButton
+                android:id="@+id/widget_prev"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="@drawable/widget_btn"
+                android:src="@drawable/ic_widget_prev"
+                android:contentDescription="@string/widget_prev" />
+
+            <ImageButton
+                android:id="@+id/widget_play"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="@drawable/widget_btn"
+                android:src="@drawable/ic_widget_pause"
+                android:contentDescription="@string/widget_play" />
+
+            <ImageButton
+                android:id="@+id/widget_next"
+                android:layout_width="42dp"
+                android:layout_height="42dp"
+                android:background="@drawable/widget_btn"
+                android:src="@drawable/ic_widget_next"
+                android:contentDescription="@string/widget_next" />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
