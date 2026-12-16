@@ -223,8 +223,16 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   location (CoreLocation's `CLSimulationManager`) and switches Location Services on once per
   root. Apps then ask `locationd`, which answers as the user allowed each of them.
 - **Audio (`AudioLink.java`).** Plays speaker audio from the audio link through an Android
-  `AudioTrack` while the app is on screen. iOS controls its own volume with the volume keys,
-  and Android's media volume scales on top.
+  `AudioTrack`. The link follows the guest system, not the panel Activity: one process-wide
+  instance, bound to the boot's socket path, keeps playing while iDroid is in the Android
+  background or the screen is locked (the guest itself keeps running under `BackgroundService`).
+  It is reused across Activity recreation and replaced when the boot path changes, so a
+  restart or device switch never leaves a stale reader. It is closed only when the guest
+  system ends — clean shut down/restart (`Kernel.onEnd`), a failed boot (the boot watcher), or
+  a device switch (`Kernel.switchTo`). The ring/silent receiver also stays active in the
+  background so Android's silent/vibrate changes still reach iOS. iOS controls its own volume
+  with the volume keys, and Android's media volume scales on top. An opt-in setting routes
+  this track through the normal mixer so OEM effects (Dolby, spatial audio) can attach.
 - **Haptics (`HapticLink.java`).** iOS synthesizes its haptics as a waveform and plays it on an
   audio device with the UID `Actuator`, which the speaker's driver has too (`guest/audio`). The
   driver opens `/dev/idroid-haptic` while iOS runs that device, and `ikernel` connects it to

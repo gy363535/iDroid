@@ -390,6 +390,9 @@ public final class SettingsActivity extends Activity {
                             : R.string.settings_audio_effects_off), on,
                     (button, checked) -> {
                         prefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
+                        // Apply to the currently playing guest too, not just the next boot:
+                        // rebuild the live AudioTrack with the new routing.
+                        AudioLink.reapplyEffects(getApplicationContext());
                         button.post(this::render);
                     });
         }

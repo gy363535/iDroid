@@ -186,6 +186,11 @@ public final class MainActivity extends Activity {
         // Power Off in iOS: the system is off, and so is this window (the next start boots it).
         // Restart: it boots again, and the activity is made again for the new system's links.
         end = restart -> {
+            // The guest system ended (clean shut down or restart): this is the definitive
+            // place to close its audio link. It runs for both, unlike the boot watcher,
+            // whose generation check skips a clean end. A restart's next onStart obtains a
+            // fresh link bound to the new boot's socket path.
+            AudioLink.stopLive();
             if (!restart) {
                 runOnUiThread(this::finishAndRemoveTask);
                 return;
@@ -791,7 +796,8 @@ public final class MainActivity extends Activity {
         // PanelLink's connect handshake never sends its default (ring=true) ahead
         // of the actual Android ringer mode (#1103).
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
-        final AudioLink startSound = AudioLink.obtain();
+        final java.io.File soundPath = AudioLink.socketPath(app);
+        final AudioLink startSound = AudioLink.obtain(app, soundPath);
         sound = startSound;
         syncMacDisplay();
         new Thread(() -> {  // (it looks for a running system at its panel socket first)
@@ -896,8 +902,9 @@ public final class MainActivity extends Activity {
                 android.os.SystemClock.sleep(2000);
                 if (boot != Kernel.generation()) return;
                 if (!Kernel.ended()) continue;
-                // The guest system is gone for good: now, and only now, close its audio
-                // link. It stays up while the guest runs on in the background.
+                // A crashed guest (no onEnd callback): close its audio link here. A clean
+                // shut down, restart and device switch go through Kernel.onEnd / switchTo
+                // instead, which run even when this boot's generation has already moved on.
                 AudioLink.stopLive();
                 Kernel.report(boot, BackgroundService::stop);  // this boot's system is gone
                 if (owner.get() == null) return;
@@ -1054,7 +1061,9 @@ public final class MainActivity extends Activity {
         volumeAtHide = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
         panel.sampleFrames();
         if (mac || watch) audio.unregisterAudioDeviceCallback(deviceCallback);
-        unregisterReceiver(ringerMode);
+        // Keep the ringer receiver while the guest runs on in the background: Android's
+        // silent/vibrate changes must still reach iOS (they are its ring/silent switch).
+        // It is unregistered in onDestroy, when this Activity is really gone.
         if (volume != null) volume.stop();
         // The guest keeps running in the background (BackgroundService), so its audio
         // link must stay up too: cutting it here made the guest play into a closed pipe
@@ -1074,6 +1083,7 @@ public final class MainActivity extends Activity {
         if (visible == self) visible = null;
         self.clear();
         if (Kernel.onEnd == end) Kernel.onEnd = null;
+        unregisterReceiver(ringerMode);
         if (camera != null) { camera.close(); camera = null; }
         if (mac && isFinishing()) MacExternalDisplay.setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY);
         super.onDestroy();

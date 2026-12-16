@@ -50,34 +50,61 @@ final class AudioLink {
     private android.content.Context app;
     private volatile int latencyMs;
 
-    /**
-     * The audio link lives for as long as the guest system does, not for as long as the
-     * panel Activity is on screen. The guest keeps running in the background under
-     * BackgroundService (its timers, notifications and audio all continue), so cutting
-     * this link in Activity.onStop left the guest playing into a closed pipe: no sound
-     * after the user switched to another Android app. One process-wide instance is kept
-     * and reused across Activity recreation; start() is idempotent, so returning to the
-     * panel does not open a second reader on the same socket. It is stopped only when the
-     * guest system actually ends (Power Off, restart, crash or a device switch).
+    /*
+     * The audio link follows the guest system, not the panel Activity. The guest keeps running
+     * in the background under BackgroundService (timers, notifications and audio all continue),
+     * so stopping this link in Activity.onStop left the guest playing into a closed pipe: no
+     * sound once the user switched to another app or locked the screen.
+     *
+     * One process-wide link is kept and reused across Activity recreation. It is bound to the
+     * boot that created it (its socket path): obtain() replaces it when that path changes, so a
+     * restart or a device switch can never leave a reader stuck on the old device's audio or two
+     * readers on the same socket. obtain() and stopLive() are synchronized: returning to the
+     * panel during startup cannot hand out a second reader for a boot already being served.
+     * The link is stopped only when the guest system actually ends (Kernel.onEnd, a failed boot,
+     * or a device switch).
      */
-    private static volatile AudioLink live;
+    private static AudioLink live;  // guarded by AudioLink.class
+    private File livePath;          // the boot's socket path this instance was created for
 
-    /** The process-wide link, created on first use and reused across panel recreations. */
-    static AudioLink obtain() {
+    /** The process-wide link for path: created once, reused while it still serves this boot. */
+    static synchronized AudioLink obtain(android.content.Context app, File path) {
         AudioLink a = live;
-        if (a == null || !a.isRunning() || a.thread == null || !a.thread.isAlive()) {
+        if (a == null || !a.isRunning() || !path.equals(a.livePath)) {
+            if (a != null) a.stop();  // a stale link from a previous boot/device
             a = new AudioLink();
+            a.livePath = path;
             live = a;
         }
         return a;
     }
 
     /** Stops and forgets the process-wide link when the guest system ends. */
-    static void stopLive() {
+    static synchronized void stopLive() {
         AudioLink a = live;
         if (a == null) return;
+        live = null;  // forget first: a concurrent obtain() must not be handed a dying link
         a.stop();
-        live = null;
+    }
+
+    /**
+     * Rebuild a live link so a change to the effects preference takes effect on the current
+     * track, not only on the next boot. The old reader is stopped first (closing its socket),
+     * then a fresh one is created and started on the same boot's path: never two readers at once.
+     * No-op while the guest is off, when there is no track to change.
+     */
+    static void reapplyEffects(android.content.Context app) {
+        if (app == null) return;
+        java.io.File path = socketPath(app);
+        AudioLink a;
+        synchronized (AudioLink.class) {
+            a = live;
+            if (a == null || !a.isRunning() || !path.equals(a.livePath)) return;
+            live = null;
+            a.stop();
+        }
+        AudioLink next = obtain(app, path);
+        next.start(app, path);
     }
 
     private boolean isRunning() {

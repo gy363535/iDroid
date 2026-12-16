@@ -378,6 +378,10 @@ final class Kernel {
      * never takes the old one's last moments for the new one running.
      */
     static synchronized void switchTo(Context c, Device d) {
+        // A device switch ends this boot and starts another: close the old audio link before
+        // its guest is killed, so no reader is left on the old device's socket. The next
+        // Activity.onStart obtains a fresh link bound to the new guest's audio socket.
+        AudioLink.stopLive();
         BackgroundService.stop();
         if (!d.ios()) WifiLink.stop();
         ExitReport.finish();
