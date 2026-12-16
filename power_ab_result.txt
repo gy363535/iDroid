@@ -1,0 +1,91 @@
+功耗 A/B 对比 —— 最终准确记录 (2026-12-17)
+================================================================
+设备: 小米 onyx / 25053RT47C, HyperOS
+客体: iOS 酷狗概念版随机播放; 采样每轮 20~30 秒
+音乐: 《说散就散》(用户随机); 注意 PlayedHistory.plist 的 curIndex 是历史缓存,
+      会滞后, 当前实际曲目以用户口述为准。
+采样口径: /proc 全量遍历, 按 iDroid UID 聚合全部客体进程 CPU 时间增量
+          (backboardd / binder / kgyouth / audiomxd / audiomxd 等);
+          8 核机器 100% = 满一核, 800% = 全核满载。
+温度: thermal_zone; 音频: audio_flinger AudioTrack 状态 A = 在放。
+
+!!! 纠错历史 (早期数据作废, 保留以说明为何推翻) !!!
+- 最早按 comm 名(gpuhost/ikernel)匹配采样, 把客体渲染进程
+  (backboardd/binder:9096_2/kgyouth)漏掉, 得出 53%->6.5% / 省88% 的结论, 全部作废。
+- 改用 UID 全量后, "切安卓+IDSL睡眠"实测 960%, 不降反升:
+  gpu-host.log 显示 backboardd 仍 ~115 帧/秒, ~12000 draws。
+  => IDSL 只让宿主不显示帧(swaps_blank), 但客体前台 App 的 Core Animation
+     仍在满帧绘制, 所以放歌时无效。
+- 曾有一次"115->12帧、降88%"是客体停在主屏幕 idle(没放歌)时测的,
+  不是放歌场景, 同样作废。
+
+===== 真正有效的机制: HOME 键让客体 App 退后台 (真机验证) =====
+原理: 发客体 HOME 键(page=0x0C consumer, usage=0x40)让前台音乐 App 进入后台,
+      iOS 自动挂起其 UI 渲染 (~120 -> ~12 帧/秒), 音频经独立 AudioLink 继续放。
+      真 iPhone 锁屏即此行为; iDroid 无锁屏, 用 HOME 等价实现。
+验证手段: 编译 ARM64 控制探针 ctl_probe, 经 run-as 连 panel.sock 直发控制帧,
+          不装机/不重启/不断歌。
+
+  前台播放 (基准):
+    CPU 合计     = 487.2%  (binder:6102_2 204.5 + backboardd 149.2 + kgyouth 55.4 + audiomxd 20.7 ...)
+    GPU 帧率     = ~120 帧/秒, ~9600~12600 draws, GPU 时间 ~500ms/1s
+    温度         = 52.5 -> 51.1 C
+    音频         = 全程在放
+
+  切后台, 旧方案(IDSL 仅显示电源, 无效):
+    CPU 合计     = 466.5%  (几乎没降)
+    GPU 帧率     = 118 帧/秒, ~9100 draws  <-- 没停
+    音频         = 全程在放
+
+  切后台, 新方案(HOME 退后台 + IDSL)—— 决定性验证:
+    CPU 合计     = 182.1%  (比前台 -62.6%; 比旧后台 -61%)
+    backboardd   = 149.2% -> 18.3%
+    kgyouth      = 55.4%  -> 56.6% (音频解码, 保留, 正常)
+    GPU 帧率     = 114 -> 11~14 帧/秒; draws 12655 -> 154; GPU 时间 517ms -> 1.9ms
+    温度         = 43.4 -> 41.5 C (Δ-1.9)
+    音频         = 全程在放(起=True 末=True) ✓
+
+  结论: HOME 退后台是真·降负载。渲染大头(backboardd/GPU)降约 88%,
+        进程总 CPU 降约 63% (剩下的是音频解码+系统, 属于放歌必需开销)。
+
+===== 代码修复 (homesleep APK) =====
+PanelLink.panelPower(c, sleep): sleep=true 时, 在同一个 NO_PICTURES 控制连接里,
+  先发 KEY(consumer, USAGE_HOME=0x40) down+up 让前台 App 退后台,
+  再发 IDSL 显示电源; wake 时只发 IDSL(0) 唤醒, App 保持后台。
+新 APK: idroid-beta-homesleep.apk (Java 改动; libikernel 沿用已编译含 IDSL 的版本)
+
+===== 最终真机四格验证 (homesleep APK, 2026-12-17 02:14~02:17, 真放歌《说散就散》) =====
+① 前台播放:
+    CPU 合计 = 479.4% (binder:27626_2 198.1 + backboardd 154.3 + kgyouth 57.2 + audiomxd 20.3 ...)
+    帧率 = ~122 帧/秒, 8991 draws, GPU ~551ms/1s
+    温度 = 51.2 -> 49.1 C; 音频全程在放
+④ 优化后后台 (切安卓, 新代码自动 HOME 退后台 + IDSL):
+    日志 = "guest dimmed" + "guest HOME: app backgrounded for power save" + "panel power: sleep=true"
+    CPU 合计 = 142.8% (kgyouth 36.6 + audiomxd 33.8 + backboardd 17.6 + binder 14.1 ...)
+    帧率 = 122 -> 12~14 帧/秒, draws 8991 -> 154~180, GPU 551ms -> 8.9ms
+    温度 = 40.6 -> 40.0 C; 音频全程在放(起=True 末=True) ✓
+对比: CPU 479.4% -> 142.8% (降 70.2%); backboardd 154.3% -> 17.6% (降 88.6%); 音乐不断。
+
+===== 新增要求 2026-12-17 02:16: 任何回安卓路径都要触发降耗 =====
+问题: 按安卓 HOME 键有时 iOS 误触到其他界面, 可能只走 onPause / onWindowFocusChanged
+      而不走 onStop, 导致漏触发降耗。
+修复(homesleep2 APK):
+  BackgroundPowerSave: 加 volatile latch backgroundRequested, onBackground/onForeground 幂等。
+  MainActivity: onPause + onWindowFocusChanged(false) 也调 onBackground;
+                onResume + onWindowFocusChanged(true) 也调 onForeground;
+                onStop/onStart 保留。覆盖 HOME键/手势/通知栏/分屏/误触所有路径。
+  去重保证: 一次切换多个回调只发一次降耗/唤醒; 快速返回(误触瞬间)自动跳过未执行的降耗。
+
+===== 歌词/头像组件 =====
+- 酷狗 krc18 歌词: 16字节 XOR(密钥 [64,71,97,119,94,50,116,71,81,54,49,45,206,210,110,105],
+  从 index 4 起 (i-4)%16) + zlib, 已在真机样本解出明文([ar:][ti:]元数据)。
+  逐句歌词可解, 开源实现: WXRIW/Kugou-Lyrics-Decoder, LyricApi/kugou.py。
+- 当前曲目/歌手/封面: PlayedHistory.plist 明文, songs[curIndex] 含
+  musicName / singerName / cover_pic(URL) / youthSingerImageUrl(歌手头像URL)。
+- 头像/封面图: SDWebImage 缓存目录
+  .../Containers/Data/Application/4C33BFF4-.../Library/Application Support/
+  com.kugou.kgyouth/Caches/kgImage/com.kugou.SDWebImageCache.default/*.jpg|png|webp
+  URL MD5 与实际缓存文件名未直接对应; 但 Android 侧可直连酷狗图床(curl 200),
+  故组件可直接按 URL 下载显示专辑封面 + 歌手头像。
+- 用户要求: 歌词组件必须带头像(歌手头像) —— 待实现。
+- 自动提示: PowerSaveOffer 已实现(首次切后台播放发高优先级通知, 引导 pin 小组件)。
