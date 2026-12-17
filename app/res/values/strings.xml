@@ -233,7 +233,8 @@
     <string name="settings_powersave_off">Keep the guest screen on when switching to Android (default)</string>
     <string name="settings_powersave_auto">Auto-sleep (music only)</string>
     <string name="settings_powersave_auto_on">I only play music in the guest, never games or video — switch to Android backgrounds the app and sleeps the display automatically.</string>
-    <string name="settings_powersave_auto_off">Confirm each time with a notification (recommended)</string>
+    <string name="settings_powersave_auto_off">Off (recommended): each switch to Android asks for confirmation via notification. Auto mode below backgrounds the app without asking.</string>
+    <string name="settings_powersave_auto_active">While iOS is playing music, switching to Android backgrounds the app and sleeps the guest display to cut rendering cost (savings vary by device); music keeps playing. How it is triggered depends on Auto-sleep below.</string>
     <string name="powersave_channel">Background power saving</string>
     <string name="powersave_notif_title">Save power while music plays</string>
     <string name="powersave_notif_text">Tap to background the guest and sleep its screen. Music keeps playing.</string>

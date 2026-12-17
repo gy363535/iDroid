@@ -61,6 +61,11 @@ final class BackgroundPowerSave {
     /** Bounded wake retry while the panel is visible but the guest was briefly unreachable. */
     private static final int WAKE_RETRY_MAX = 6;
     private static final long WAKE_RETRY_MS = 800L;
+    /** A POWER readback can see the stale "on" state before a queued sleep is consumed on the
+     *  guest's input thread. Wait past that input window and read again before discharging
+     *  ownership, so a late sleep either lands here (and is dropped by the newer wake seq) or
+     *  is observed as off, in which case ownership is kept and the wake is retried. */
+    private static final long WAKE_SETTLE_MS = 700L;
 
     private static final android.os.Handler MAIN =
             new android.os.Handler(android.os.Looper.getMainLooper());
@@ -74,6 +79,18 @@ final class BackgroundPowerSave {
     private static volatile boolean backgroundRequested;
     /** When this stretch of "gone to Android" began, for the bounded playback wait. */
     private static volatile long backgroundSinceMs;
+    /** Monotonic token for the current background transition. Incremented whenever the user
+     *  returns to the panel or the option changes, so a worker that slept through a blocking
+     *  read can detect, immediately before issuing HOME, that its transition was superseded. */
+    private static volatile long transitionGeneration;
+    /** Identity of the exact playback run that was active when this transition left the panel
+     *  (AudioLink's activeSinceMs). A prompt or confirm is honoured only while this same run is
+     *  still the live one: a later alert or a different track cannot inherit an old prompt. */
+    private static volatile long capturedRunStartMs;
+
+    private static long nextGeneration() {
+        return ++transitionGeneration;
+    }
 
     private BackgroundPowerSave() {}
 
@@ -92,6 +109,11 @@ final class BackgroundPowerSave {
 
     static void setEnabled(Context c, boolean on) {
         prefs(c).edit().putBoolean(ENABLED, on).apply();
+        // An option change invalidates any sleep still in preparation. Advance the generation
+        // under the same lock applySleep uses so a worker past its blocking read aborts.
+        synchronized (ACTION_LOCK) {
+            nextGeneration();
+        }
         if (!on) cancelPrompt(c);
         Log.i(TAG, "enabled=" + on);
     }
@@ -119,15 +141,20 @@ final class BackgroundPowerSave {
         if (backgroundRequested) return;
         backgroundRequested = true;
         backgroundSinceMs = android.os.SystemClock.uptimeMillis();
+        final long generation = nextGeneration();
+        // Bind this whole transition to the playback run that was live at the moment of
+        // leaving. Every later stage (delayed check, notification tap, HOME) verifies the
+        // run is unchanged, so a subsequent alert or a replacement track cannot ride in on
+        // a prompt that was raised for different audio.
+        capturedRunStartMs = AudioLink.currentPlaybackRunMs();
         cancelPending();
         cancelWakeRetry();
         if (!enabled(c)) return;
-        final boolean playingAtLeave = AudioLink.liveContinuousPlaybackMs() > 0;
-        if (!playingAtLeave) {
+        if (capturedRunStartMs <= 0) {
             Log.i(TAG, "no playback when leaving; skip power save prompt");
             return;
         }
-        queueSleepCheck(c, 1200);
+        queueSleepCheck(c, 1200, generation);
     }
 
     /**
@@ -136,16 +163,26 @@ final class BackgroundPowerSave {
      * session: we re-queue for a bounded window. Playback that was NOT already active on
      * leaving never enters this path (see onBackground).
      */
-    private static void queueSleepCheck(final Context c, final long delayMs) {
+    private static void queueSleepCheck(final Context c, final long delayMs,
+                                        final long generation) {
         pendingSleep = () -> new Thread(() -> {
             synchronized (ACTION_LOCK) {
                 // Re-check after any blocking work: the user may have returned while this
                 // worker was queued, in which case there is nothing to offer.
                 if (!backgroundRequested || !enabled(c)
-                        || Device.current(c) != Device.PHONE) return;
+                        || Device.current(c) != Device.PHONE
+                        || generation != transitionGeneration) return;
                 final String path = currentPath(c);
                 if (path == null) return;
 
+                // The run captured at leave time must still be the live one. A notification
+                // sound or a video opened after the switch starts a different run and must
+                // not inherit this transition's prompt.
+                if (AudioLink.currentPlaybackRunMs() != capturedRunStartMs
+                        || capturedRunStartMs <= 0) {
+                    Log.i(TAG, "playback run changed since leaving; skip power save prompt");
+                    return;
+                }
                 final long played = AudioLink.liveContinuousPlaybackMs();
                 if (played < MIN_PLAYBACK_MS) {
                     if (played <= 0) {
@@ -154,7 +191,7 @@ final class BackgroundPowerSave {
                     }
                     if (android.os.SystemClock.uptimeMillis() - backgroundSinceMs < PLAYBACK_WAIT_MS) {
                         Log.i(TAG, "playback building up (" + played + "ms); re-check power save");
-                        queueSleepCheck(c, PLAYBACK_RECHECK_MS);
+                        queueSleepCheck(c, PLAYBACK_RECHECK_MS, generation);
                     } else {
                         Log.i(TAG, "no sustained guest playback; skip power save prompt");
                     }
@@ -178,7 +215,7 @@ final class BackgroundPowerSave {
                 //      they never play games/watch video in the guest, which pre-authorises
                 //      backgrounding. Still gated on playback that predates the switch.
                 if (autoMusicOnly(c)) {
-                    applySleep(c, "music-only opt-in");
+                    applySleep(c, "music-only opt-in", generation);
                 } else {
                     showPrompt(c);
                     Log.i(TAG, "power save prompt shown; awaiting explicit user action");
@@ -234,16 +271,25 @@ final class BackgroundPowerSave {
      * requires before a foreground guest app may be backgrounded.
      */
     static void confirmSleepFromNotification(final Context c) {
+        final long generation = transitionGeneration;
+        final long runAtPrompt = capturedRunStartMs;
         new Thread(() -> {
-            if (!enabled(c) || Device.current(c) != Device.PHONE || !backgroundRequested) {
+            if (!enabled(c) || Device.current(c) != Device.PHONE || !backgroundRequested
+                    || generation != transitionGeneration) {
                 Log.i(TAG, "confirm ignored: panel state changed since prompt");
+                return;
+            }
+            // The tap must confirm the SAME run the prompt was raised for. A later alert or a
+            // replacement track that began after the prompt cannot authorise backgrounding.
+            if (runAtPrompt <= 0 || AudioLink.currentPlaybackRunMs() != runAtPrompt) {
+                Log.i(TAG, "confirm ignored: playback run changed since prompt");
                 return;
             }
             if (AudioLink.liveContinuousPlaybackMs() <= 0) {
                 Log.i(TAG, "confirm ignored: playback ended");
                 return;
             }
-            applySleep(c, "notification tap");
+            applySleep(c, "notification tap", generation);
             cancelPrompt(c);
         }, "powersave-confirm").start();
     }
@@ -253,9 +299,11 @@ final class BackgroundPowerSave {
      * tap, or the "music only" opt-in pre-authorisation. Re-validates under ACTION_LOCK so a
      * delayed worker cannot background a guest the user already returned to.
      */
-    private static void applySleep(final Context c, final String reason) {
+    private static void applySleep(final Context c, final String reason,
+                                   final long generation) {
         synchronized (ACTION_LOCK) {
-            if (!enabled(c) || Device.current(c) != Device.PHONE || !backgroundRequested) {
+            if (!enabled(c) || Device.current(c) != Device.PHONE || !backgroundRequested
+                    || generation != transitionGeneration) {
                 Log.i(TAG, "sleep ignored: panel state changed, reason=" + reason);
                 return;
             }
@@ -265,16 +313,38 @@ final class BackgroundPowerSave {
             }
             final String path = currentPath(c);
             if (path == null) return;
+
+            // guestScreenOn() blocks on a 600 ms socket read. Re-check the token AFTER it: if
+            // the user returned while we were blocked, onForeground advanced the generation
+            // and cleared backgroundRequested, and we must not send HOME to a now-visible
+            // guest (HOME cannot be undone by the wake that follows).
             Boolean on = PanelLink.guestScreenOn(c);
             if (on == null || !on) {
                 Log.i(TAG, "sleep ignored: guest unreachable or already dark, reason=" + reason);
                 return;
             }
+            if (!backgroundRequested || generation != transitionGeneration
+                    || Device.current(c) != Device.PHONE
+                    || !path.equals(currentPath(c))) {
+                Log.i(TAG, "sleep aborted: user returned during preparation, reason=" + reason);
+                return;
+            }
+
             // Ownership FIRST, durably, then the ordered power request. If the guest applies
             // IDSL but the confirmation read fails, the owner is still recorded, so a later
             // foreground/reconnect wakes it instead of leaving it dark.
             if (!prefs(c).edit().putString(DIMMED_PATH, path).commit()) {
                 Log.w(TAG, "cannot persist sleep owner; skip, reason=" + reason);
+                return;
+            }
+            // Last gate, immediately before the irreversible HOME: a foreground return could
+            // have landed between the commit and here. If so, undo the owner we just wrote and
+            // issue an ordered wake so the guest stays visible — never leave a stale owner for
+            // a guest we decided not to sleep.
+            if (!backgroundRequested || generation != transitionGeneration) {
+                Log.i(TAG, "sleep aborted after commit: restoring wake, reason=" + reason);
+                prefs(c).edit().remove(DIMMED_PATH).commit();
+                PanelLink.panelPower(c, false);
                 return;
             }
             PanelLink.panelPower(c, true);
@@ -305,7 +375,13 @@ final class BackgroundPowerSave {
      * playback simply carries on through the wake.
      */
     static void onForeground(final Context c) {
-        backgroundRequested = false;  // abort any sleep still in flight
+        // Take the same lock applySleep holds, so "abort any sleep in flight" is atomic with
+        // respect to the last gate before HOME. Advancing the generation here makes any
+        // worker blocked in guestScreenOn() fail its post-block re-check.
+        synchronized (ACTION_LOCK) {
+            backgroundRequested = false;
+            nextGeneration();
+        }
         cancelPending();
         cancelPrompt(c);
         wakeAttempt = 0;
@@ -344,8 +420,30 @@ final class BackgroundPowerSave {
                     if (scheduleRetry) scheduleWakeRetry(c);
                     return;
                 }
-                Log.i(TAG, "guest woken for foreground");
-                // Discharge durably only once the guest is confirmed awake.
+                // panelPower's readback can observe the pre-sleep "on" state before a queued
+                // sleep is consumed on the guest's input thread. Settle past that input window
+                // and require a SECOND independent read to still report on. A late sleep either
+                // lands inside the window and is dropped by the newer wake seq, or is seen here
+                // as off — in both cases ownership is only discharged once the guest is stably
+                // awake. This closes the "delayed sleep darkens the visible panel" window
+                // without needing a new cross-process ack field in the POWER frame.
+                try {
+                    Thread.sleep(WAKE_SETTLE_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                if (backgroundRequested) {
+                    Log.i(TAG, "wake settle: user left again; keep owner");
+                    return;
+                }
+                Boolean settled = PanelLink.guestScreenOn(c);
+                if (settled == null || !settled) {
+                    Log.w(TAG, "wake not stable after settle; keep owner for retry");
+                    if (scheduleRetry) scheduleWakeRetry(c);
+                    return;
+                }
+                Log.i(TAG, "guest woken for foreground (stable)");
+                // Discharge durably only once the guest is confirmed stably awake.
                 cancelWakeRetry();
                 prefs(c).edit().remove(DIMMED_PATH).commit();
             }

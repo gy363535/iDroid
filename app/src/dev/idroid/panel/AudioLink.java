@@ -181,6 +181,19 @@ final class AudioLink {
         return since == 0 ? 0 : android.os.SystemClock.uptimeMillis() - since;
     }
 
+    /**
+     * Identity of the current unbroken PCM run: the uptime at which it began, or 0 while
+     * silent. Power saving captures this when the panel leaves and requires the SAME run at
+     * confirmation time, so a later alert or a different track cannot authorise a prompt
+     * that was raised for playback which has since ended.
+     */
+    static long currentPlaybackRunMs() {
+        AudioLink a;
+        synchronized (AudioLink.class) { a = live; }
+        if (a == null || a.latencyMs <= 0) return 0;
+        return a.activeSinceMs;
+    }
+
     /** Whether the user opted in to system audio effects (normal mixer) for guest audio. */
     private boolean systemAudioEffects() {
         return app != null && Device.current(app) == Device.PHONE

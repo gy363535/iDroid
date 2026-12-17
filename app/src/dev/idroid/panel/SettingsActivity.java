@@ -661,8 +661,15 @@ public final class SettingsActivity extends Activity {
             // playing, background the app (HOME) and drive the guest display power (IDSL) so
             // rendering stops while audio keeps going through the live link (~70% less CPU).
             boolean psOn = prefs.getBoolean(BackgroundPowerSave.ENABLED, false);
+            boolean autoOn = prefs.getBoolean(BackgroundPowerSave.AUTO_MUSIC_ONLY, false);
+            // The parent row must not promise a per-switch tap when the child "auto sleep"
+            // switch is on — that would contradict the automatic behaviour below it. Pick a
+            // neutral summary when automatic mode is active.
+            int parentSummary = !psOn ? R.string.settings_powersave_off
+                    : autoOn ? R.string.settings_powersave_auto_active
+                    : R.string.settings_powersave_on;
             ui.switchRow(g, getString(R.string.settings_powersave),
-                    getString(psOn ? R.string.settings_powersave_on : R.string.settings_powersave_off), psOn,
+                    getString(parentSummary), psOn,
                     (button, checked) -> {
                         prefs.edit().putBoolean(BackgroundPowerSave.ENABLED, checked).apply();
                         BackgroundPowerSave.setEnabled(this, checked);
@@ -671,12 +678,13 @@ public final class SettingsActivity extends Activity {
             if (psOn) {
                 // Narrower opt-in for people who only listen to music in the guest: an explicit,
                 // informed pre-authorisation to background the app without a per-switch prompt.
-                boolean autoOn = prefs.getBoolean(BackgroundPowerSave.AUTO_MUSIC_ONLY, false);
+                // Its off-state text states the playback limitations BEFORE the user opts in.
                 ui.switchRow(g, getString(R.string.settings_powersave_auto),
                         getString(autoOn ? R.string.settings_powersave_auto_on
                                 : R.string.settings_powersave_auto_off), autoOn,
                         (button, checked) -> {
                             prefs.edit().putBoolean(BackgroundPowerSave.AUTO_MUSIC_ONLY, checked).apply();
+                            BackgroundPowerSave.setEnabled(this, checked);
                             button.post(this::render);
                         });
             }
