@@ -67,6 +67,11 @@ final class PanelOutbox {
         sentTime = 0;
     }
 
+    /** Drains one batch, ignoring ringer versions (kept for callers that do not track them). */
+    int drainBatch(byte[] batch) {
+        return drainBatch(batch, new long[1]);
+    }
+
     /**
      * Drains one priority-ordered batch (input before sensors) into `batch`, framing any
      * required TIME packets in the exact order events will be written to the socket.
