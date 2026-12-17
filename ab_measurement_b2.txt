@@ -1,0 +1,16 @@
+
+===== B2-后台省电复测(确认fps=0) (20s wall=20.0s, 197 guest procs) =====
+     53.7%  kgyouth
+     46.3%  audiomxd
+      8.6%  YouthWidgetExte
+      8.5%  SpringBoard
+      7.7%  ev.idroid.panel
+      7.2%  runningboardd
+      6.4%  chronod
+      6.1%  dasd
+      3.0%  locationd
+      2.6%  mediaremoted
+  ---- iDroid UID CPU TOTAL = 173.0%  (100%=1 core, 800%=all) ----
+  温度: 37.1 -> 36.8 C (delta -0.3)
+  gpu fps: 0.0 -> 0.0
+  音频活跃: start=True end=True 全程=YES

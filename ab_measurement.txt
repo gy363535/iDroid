@@ -1,0 +1,16 @@
+
+===== A-前台播放基准(HOME前) (25s wall=25.0s, 197 guest procs) =====
+    226.7%  binder:18177_2
+    167.6%  backboardd
+     76.0%  kgyouth
+     54.3%  videocodecd
+     21.1%  ev.idroid.panel
+     19.3%  audiomxd
+      6.5%  logd
+      5.9%  libidroidrelay.
+      3.5%  SpringBoard
+      3.2%  dasd
+  ---- iDroid UID CPU TOTAL = 591.5%  (100%=1 core, 800%=all) ----
+  温度: 47.7 -> 48.7 C (delta +1.0)
+  gpu fps: 119.8019801980198 -> 120.0
+  音频活跃: start=True end=True 全程=YES

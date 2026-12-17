@@ -1,0 +1,16 @@
+
+===== C-唤醒后恢复(前台渲染) (15s wall=15.0s, 197 guest procs) =====
+     61.9%  kgyouth
+     48.1%  audiomxd
+     20.3%  ev.idroid.panel
+      8.8%  SpringBoard
+      5.5%  backboardd
+      5.3%  runningboardd
+      4.5%  chronod
+      4.0%  YouthWidgetExte
+      3.1%  locationd
+      2.9%  PerfPowerServic
+  ---- iDroid UID CPU TOTAL = 185.8%  (100%=1 core, 800%=all) ----
+  温度: 37.5 -> 37.0 C (delta -0.5)
+  gpu fps: 0.0 -> 0.0
+  音频活跃: start=True end=True 全程=YES
