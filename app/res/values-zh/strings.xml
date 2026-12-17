@@ -227,7 +227,7 @@
     <string name="settings_audio_effects_on">让客体音频走普通混音路径，使设备有机会应用系统音效（如杜比全景声 / 空间音频，视设备与耳机支持而定），可能提升音质；若发现铃声与振动不同步可关闭</string>
     <string name="settings_audio_effects_off">低延迟路径（默认），保持铃声与振动同步</string>
     <string name="settings_powersave">后台听歌省电</string>
-    <string name="settings_powersave_on">在 iOS 放歌时切回安卓，自动按 HOME 让前台应用退到后台，并让客体屏幕休眠，减少画面渲染开销以省电（实际效果因设备而异），音乐继续播放不中断。</string>
+    <string name="settings_powersave_on">在 iOS 放歌时切回安卓，让客体屏幕休眠以降低画面呈现开销省电（实际效果因设备而异，渲染不一定停止），音乐继续播放不中断。</string>
     <string name="settings_powersave_off">切回安卓时保持客体屏幕常亮（默认）</string>
     <string name="settings_camera">iPhone 相机</string>
     <string name="settings_camera_detail">不使用相机时可关闭此功能，减少内存和 GPU 占用。下次启动 iOS 时生效。</string>
