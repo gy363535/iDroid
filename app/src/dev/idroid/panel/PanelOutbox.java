@@ -22,11 +22,19 @@ final class PanelOutbox {
         final boolean hasTime;
         final long nanos;
         final byte[] payload;
+        /** Ringer version carried by this packet; 0 for ordinary input. Lets the caller
+         *  advance "delivered" only after the writer has actually put the bytes on the wire. */
+        final long seq;
 
         Event(boolean hasTime, long nanos, byte[] payload) {
+            this(hasTime, nanos, payload, 0);
+        }
+
+        Event(boolean hasTime, long nanos, byte[] payload, long seq) {
             this.hasTime = hasTime;
             this.nanos = nanos;
             this.payload = payload;
+            this.seq = seq;
         }
     }
 
@@ -36,6 +44,11 @@ final class PanelOutbox {
 
     void enqueueInput(boolean hasTime, long nanos, byte[] payload) {
         inputQueue.addLast(new Event(hasTime, nanos, payload));
+    }
+
+    /** Enqueue an input packet tagged with a delivery version (used for ringer updates). */
+    void enqueueInput(boolean hasTime, long nanos, byte[] payload, long seq) {
+        inputQueue.addLast(new Event(hasTime, nanos, payload, seq));
     }
 
     boolean enqueueSensor(long nanos, byte[] payload) {
@@ -59,10 +72,13 @@ final class PanelOutbox {
      * required TIME packets in the exact order events will be written to the socket.
      *
      * Requires `batch.length` to be at least `TIME_SIZE + max_payload_size` (68 bytes).
+     * Returns the highest ringer version included in this batch in `maxRingerSeq[0]` (0 if
+     * none), so the caller can advance its delivered marker only after the write succeeds.
      */
-    int drainBatch(byte[] batch) {
+    int drainBatch(byte[] batch, long[] maxRingerSeq) {
         ArrayDeque<Event> q = !inputQueue.isEmpty() ? inputQueue : sensorQueue;
         int len = 0;
+        long maxSeq = 0;
         while (!q.isEmpty()) {
             Event next = q.peekFirst();
             boolean emitTime = next.hasTime && next.nanos != sentTime;
@@ -72,6 +88,7 @@ final class PanelOutbox {
                 throw new IllegalArgumentException("batch buffer too small: " + batch.length + " < " + need);
             }
             q.pollFirst();
+            if (next.seq > maxSeq) maxSeq = next.seq;
             if (emitTime) {
                 ByteBuffer.wrap(batch, len, TIME_SIZE).order(ByteOrder.LITTLE_ENDIAN)
                         .putInt(TIME).putLong(next.nanos).putLong(0);
@@ -81,6 +98,7 @@ final class PanelOutbox {
             System.arraycopy(next.payload, 0, batch, len, next.payload.length);
             len += next.payload.length;
         }
+        maxRingerSeq[0] = maxSeq;
         return len;
     }
 }

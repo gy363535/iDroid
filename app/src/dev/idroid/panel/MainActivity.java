@@ -880,20 +880,12 @@ public final class MainActivity extends Activity {
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         if (mic != null) mic.focus(false);
         pendingQuickActions = false;
-        // Our own dialog taking focus does not hide the guest surface; capture it before
-        // setActive(false) dismisses it so the power-save decision sees the real state.
-        boolean ownDialog = quickActions != null && quickActions.isShowing();
         if (quickActions != null) quickActions.setActive(false);
-        // Any path that takes the panel fully to Android must trigger power saving — not just
-        // onStop. The latch in BackgroundPowerSave makes this safe to call alongside
-        // onStop/onWindowFocusChanged. But the guest can still be visible when we lose focus:
-        // picture-in-picture keeps it in the small window, split-screen keeps it in its pane,
-        // and our own quick-actions dialog leaves it behind the dialog. Dimming in any of those
-        // states would blank a panel the user is still looking at. Base it on real visibility.
-        // guestHiddenFromView() is true exactly when the guest is no longer on screen. Sleep
-        // only then: in PiP, split-screen or behind our own dialog the surface stays visible,
-        // and dimming it would blank a panel the user is still looking at.
-        if (guestHiddenFromView(ownDialog)) BackgroundPowerSave.onBackground(getApplicationContext());
+        // Power saving is authorised ONLY by onStop, which fires when the surface is really
+        // gone from the screen. onPause and focus loss are provisional: a system permission
+        // dialog (e.g. the camera request) or our own quick-actions sheet takes focus while the
+        // guest stays visible underneath, and dimming there would blank a panel the user can
+        // still see. Waking on the matching resume/focus callbacks stays unconditional.
         super.onPause();
     }
 
@@ -930,24 +922,10 @@ public final class MainActivity extends Activity {
             volumeKeys.cancel();
             if (macControls != null) scheduleKeyRelease();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
-            // Losing window focus is the earliest, most reliable "Android is in front" signal:
-            // it also fires for the HOME key and gesture navigation where onStop may be delayed
-            // or skipped. The latch in BackgroundPowerSave collapses this with onPause/onStop.
-            // Only when the guest is truly no longer on screen: PiP, split-screen and our own
-            // dialog all take focus while the guest surface stays visible.
-            if (guestHiddenFromView(quickActions != null && quickActions.isShowing()))
-                BackgroundPowerSave.onBackground(getApplicationContext());
+            // Focus loss is provisional and never authorizes sleep: a system permission dialog
+            // or a transient overlay removes focus while the guest stays visible. Only onStop,
+            // which means the surface truly left the screen, starts power saving.
         }
-    }
-
-    /**
-     * Whether the guest surface is actually hidden from the user. Power saving must key off
-     * this, not off a single focus/pause callback: entering PiP, a split-screen pane gaining
-     * focus, or our own quick-actions dialog all remove window focus while the iOS surface is
-     * still on screen. Dimming there would blank a panel the user can still see.
-     */
-    private boolean guestHiddenFromView(boolean ownDialog) {
-        return !isInPictureInPictureMode() && !isInMultiWindowMode() && !ownDialog;
     }
 
     @Override

@@ -64,7 +64,7 @@ void swaps_blank();  // defined below in this anonymous namespace: stops present
 // Applies an 'IDSL' display-power request. Mirrors IOMobileFramebuffer's selector 12
 // (RequestPowerChange): the panel's shared on/off flag flips, the host's power message
 // follows, and sleeping blanks the presented frames so the idle GPU host stops rendering.
-static void panel_sleep_request(bool sleep) {
+static void panel_sleep_request(bool sleep, uint32_t /*seq*/) {
   if (!g_panel_on) return;
   const bool on = !sleep;
   g_panel_on->store(on, std::memory_order_release);
@@ -2879,8 +2879,13 @@ void input_from_host(const hostlink::Input& in) {
     // The host stamps each with a monotonic version in w[3]; drop any older one so a late
     // NORMAL packet cannot undo a newer SILENT. seq==0 is an older host without versions:
     // keep the legacy behaviour and rely on the position check alone.
-    if (in.seq != 0 && (int32_t)(in.seq - g_ringer_seq) <= 0) return;
-    if (in.seq != 0) g_ringer_seq = in.seq;
+    // The first nonzero version establishes the baseline whatever its sign: a host whose
+    // uptime crossed the signed 32-bit boundary can still seed a fresh guest. Afterwards a
+    // wraparound-safe signed difference orders later changes. seq==0 is a legacy host.
+    if (in.seq != 0) {
+      if (g_ringer_seq != 0 && (int32_t)(in.seq - g_ringer_seq) <= 0) return;
+      g_ringer_seq = in.seq;
+    }
     // Only emit a HID transition when the switch actually moves: PanelLink sends the
     // current ringer position on every reconnect (such as reopening the app), and
     // re-enqueuing an unchanged position injects a spurious ringer event into iOS (#1103).

@@ -121,7 +121,7 @@ void set_input_sink(InputSink sink) { deliver_input = sink; }
 void power(bool) {}
 void brightness(uint32_t) {}
 void sensor_interval(Sensor, uint32_t) {}
-void set_panel_sleep_callback(void (*)(bool)) {}
+void set_panel_sleep_callback(void (*)(bool, uint32_t)) {}
 void set_scanout(bool (*)(Picture*), void (*)()) {}
 void changed(bool) { ++g_changed_calls; }
 void cursor_image(uint32_t w, uint32_t h, const uint8_t* rgba) {

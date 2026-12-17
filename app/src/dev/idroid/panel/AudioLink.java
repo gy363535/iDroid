@@ -167,9 +167,11 @@ final class AudioLink {
 
     /**
      * How long the live reader has been playing one unbroken stream of PCM, in ms; 0 when
-     * silent. Unlike a single latency sample this distinguishes a long song from a one-off
-     * alert/notification burst, so background power saving only backgrounds the guest's
-     * foreground app when playback is sustained. Silence (the track draining) resets it.
+     * silent. Unlike a single latency sample this distinguishes a sustained stream from a
+     * one-off alert/notification burst, so background power saving only sleeps the guest's
+     * display when playback was already underway at the moment the panel left. (The display
+     * sleep is lossless — no HOME is injected — so an occasional misclassified game/video
+     * cannot interrupt playback.) Silence (the track draining) resets it.
      */
     static long liveContinuousPlaybackMs() {
         AudioLink a;

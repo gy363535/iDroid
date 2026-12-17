@@ -185,7 +185,7 @@ void brightness(uint32_t slider);
 
 // Registered by the guest's IOMobileFramebuffer owner: applies an 'IDSL' display-power
 // request to the built-in panel (sleep/wake it). Null until that owner initializes.
-void set_panel_sleep_callback(void (*callback)(bool sleep));
+void set_panel_sleep_callback(void (*callback)(bool sleep, uint32_t seq));
 
 // How often iOS wants a motion sensor's samples (microseconds between them, 0: none).
 void sensor_interval(Sensor sensor, uint32_t us);
