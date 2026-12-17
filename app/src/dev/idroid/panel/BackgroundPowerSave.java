@@ -3,49 +3,46 @@
 package dev.idroid.panel;
 
 import android.content.Context;
-import android.content.SharedPreferences;
-import android.os.Handler;
-import android.os.Looper;
 import android.util.Log;
 
 /**
- * Cuts the guest's rendering cost while the phone shows Android, without touching the
- * speaker link: a sleeping iOS stops presenting frames and a backgrounded foreground app
- * stops animating, but the guest keeps playing music and keeps its timers, because those
- * run in the guest, not its screen.
+ * Optional power saving for background guest music. When the panel goes to the Android side
+ * during sustained guest playback, we send HOME (backgrounding the foreground music app so
+ * its UI stops animating) and IDSL (sleeping the guest display so the idle GPU host stops
+ * presenting frames). The audio link is never touched, so playback carries on.
  *
- * The guest's side button is a toggle, so this never sends it blind. It reads the guest's
- * current screen state first and only taps when the state differs from the one wanted. All of
- * it travels over short, control-only panel connections, the same way the ring/silent switch
- * reaches a background guest: no panel Activity and no display stream are needed.
+ * Ownership of a sleep is persisted, not a process-local generation: the Android app process
+ * can die while a dimmed guest survives, and the replacement process must still wake it on
+ * reconnect. The stable key is the panel socket path, which identifies that guest across a
+ * reattach even though Kernel.boot advances its generation. A wake is never gated by the
+ * preference's current value, the away latch, or the generation — once we dimmed a guest we
+ * owe it a wake, even if the option was switched off in between.
  *
- * State is process-wide and bound to the boot generation so a guest that ended and rebooted
- * cannot be woken or dimmed on behalf of a previous session.
+ * Sleep and wake are decisions on one piece of state, so they share a lock and complete the
+ * blocking screen-state read and the power write on the same worker: a sleep already in
+ * flight can never land on a panel the user has returned to.
  */
 final class BackgroundPowerSave {
     private static final String TAG = "iDroidPowerSave";
-    /** Opt-in preference: dim the guest's screen when the panel goes to the Android side. */
+    /** Opt-in preference: sleep the guest's screen when the panel goes to the Android side. */
     static final String ENABLED = "backgroundPowerSave";
+    /** Persisted owner: panel socket path of a guest this feature put to sleep. */
+    private static final String DIMMED_PATH = "powerSaveDimmedPath";
+    /** A track must play at least this long before HOME is allowed to background the app. */
+    private static final long MIN_PLAYBACK_MS = 3000L;
 
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    /**
-     * Sleep and wake are decisions on the same piece of state, so they must not overlap:
-     * a sleep already in flight (its screen-state read is a blocking socket call) could
-     * otherwise land after the user came back and leave a returned panel looking at a dark
-     * guest. Serialising them makes the "should I still sleep / do I owe a wake" checks and
-     * the control frames they send one indivisible action.
-     */
+    private static final android.os.Handler MAIN =
+            new android.os.Handler(android.os.Looper.getMainLooper());
+    /** Serialises the screen-state read and the power write so sleep/wake cannot interleave. */
     private static final Object ACTION_LOCK = new Object();
-    private static volatile int dimmedBoot = Integer.MIN_VALUE;  // boot we sent to sleep
     private static volatile Runnable pendingSleep;
-    // Several "left the panel" callbacks fire for one Android switch (onPause, loss of window
-    // focus, then onStop). They must collapse into one dim, and one wake on return. This latch
-    // makes onBackground/onForeground safe to call from every such path.
+    // Several "left the panel" callbacks fire for one Android switch. Collapse them into one
+    // sleep and one wake; safe to call from onPause/onWindowFocusChanged/onStop together.
     private static volatile boolean backgroundRequested;
 
     private BackgroundPowerSave() {}
 
-    private static SharedPreferences prefs(Context c) {
+    private static android.content.SharedPreferences prefs(Context c) {
         return c.getSharedPreferences("panel", Context.MODE_PRIVATE);
     }
 
@@ -58,36 +55,44 @@ final class BackgroundPowerSave {
         Log.i(TAG, "enabled=" + on);
     }
 
-    /** True only while the guest is actually sending PCM to the speaker (track active). */
+    private static String currentPath(Context c) {
+        java.io.File p = PanelLink.socketPath(c);
+        return p == null ? null : p.getAbsolutePath();
+    }
+
+    /** True only for sustained guest playback, so a one-off alert cannot trigger HOME. */
     private static boolean musicPlaying() {
-        return AudioLink.liveLatencyMs() > 0;
+        return AudioLink.liveContinuousPlaybackMs() >= MIN_PLAYBACK_MS;
     }
 
     /**
      * The panel is leaving for Android. Defer a little: a quick switch back (or a rotation)
      * should not flash the guest's screen, and the audio reader needs a moment to settle.
-     * Reads the live screen state before tapping, so a guest already dark is left alone.
-     * HOME is only sent while music is actually playing: backgrounding a foreground app the
-     * user was using, when nothing is playing, gains no power and loses their place.
+     *
+     * Only the iPhone option exposes this switch, and it must not reach iPad/Mac guests that
+     * have no way to disable it, so the device is checked both here and on the sleep worker.
      */
     static void onBackground(final Context c) {
-        // Idempotent: whichever "gone to Android" callback arrives first wins; the rest are
-        // no-ops until the matching onForeground. This covers HOME key, gesture navigation,
-        // notification shade, split screen, and the iOS-mis-touch case where the panel's
-        // Activity state moves through several callbacks in one switch.
+        if (Device.current(c) != Device.PHONE) return;
+        // Whichever "gone to Android" callback arrives first wins; the rest are no-ops until
+        // the matching onForeground. Covers HOME key, gestures, shade, split screen and the
+        // iOS-mis-touch case where the Activity moves through several callbacks in one switch.
         if (backgroundRequested) return;
         backgroundRequested = true;
         cancelPending();
         if (!enabled(c)) return;
-        final int boot = Kernel.generation();
         pendingSleep = () -> new Thread(() -> {
             synchronized (ACTION_LOCK) {
-                // backgroundRequested is cleared the moment the user returns; re-check it
-                // after the blocking screen-state read so a sleep in flight cannot land on
-                // a panel the user is already looking at again.
-                if (!backgroundRequested || !enabled(c) || Kernel.generation() != boot) return;
+                // Re-check after any blocking work: the user may have returned while this
+                // worker was queued, in which case there is nothing to dim.
+                if (!backgroundRequested || !enabled(c)
+                        || Device.current(c) != Device.PHONE) return;
+                final String path = currentPath(c);
+                if (path == null) return;
+                // Sustained playback only: HOME backgrounds the guest's foreground app, so a
+                // short alert or a notification sound must never move the user's app away.
                 if (!musicPlaying()) {
-                    Log.i(TAG, "no guest music playing; skip power save");
+                    Log.i(TAG, "no sustained guest playback; skip power save");
                     return;
                 }
                 Boolean on = PanelLink.guestScreenOn(c);
@@ -99,14 +104,13 @@ final class BackgroundPowerSave {
                     Log.i(TAG, "guest already dark; nothing to dim");
                     return;  // not ours: do not promise a wake we did not earn
                 }
-                if (!backgroundRequested || Kernel.generation() != boot) return;
-                // Drive the guest's display power directly. A HID side-button tap does nothing in
-                // iDroid's no-lock-screen design; IDSL makes iOS stop presenting frames so the
-                // idle GPU host stops burning CPU while music keeps playing. panelPower first taps
-                // HOME so a foreground music app backgrounds and stops its UI renders too.
+                if (!backgroundRequested) return;
+                // HOME first (foreground app backgrounds, ~120 -> ~12 frames/s), then IDSL,
+                // in one synchronous control connection so the power write completes before
+                // this lock is released. No wake can observe a stale display state now.
                 PanelLink.panelPower(c, true);
-                dimmedBoot = boot;  // we own a wake for this guest now
-                Log.i(TAG, "guest dimmed for background, boot=" + boot);
+                prefs(c).edit().putString(DIMMED_PATH, path).apply();
+                Log.i(TAG, "guest dimmed for background, path=" + path);
             }
         }, "dim-guest").start();
         MAIN.postDelayed(pendingSleep, 1200);
@@ -120,23 +124,20 @@ final class BackgroundPowerSave {
     }
 
     /**
-     * The panel is back. Wake the guest if we dimmed it for this boot and it is still dark
-     * (the user may have lit it from the lock screen in the meantime). Neither the toggle's
-     * current value nor the away-latch gates the wake: once we have put a guest to sleep we
-     * owe it a wake even if the user turned the option off while away, or the panel was
-     * recreated and the latch was never set on this instance. Audio was never stopped, so
-     * playback simply carries on through this.
+     * The panel is back. Wake the guest if this feature dimmed it, even when a different
+     * Android process owns the panel now, the option was switched off while away, or the
+     * guest's generation advanced on reattach. Ownership lives in SharedPreferences keyed by
+     * socket path; the generation is deliberately not a gate. Audio was never stopped, so
+     * playback simply carries on through the wake.
      */
     static void onForeground(final Context c) {
         backgroundRequested = false;  // abort any sleep still in flight
         cancelPending();
-        // Reconnect case: a guest dimmed by a previous panel instance is still dark even
-        // though this instance never saw an onBackground. dimmedBoot (process-wide) is the
-        // authority, so wake straight from it rather than requiring the away-latch.
         new Thread(() -> {
             synchronized (ACTION_LOCK) {
-                final int boot = dimmedBoot;
-                if (boot != Kernel.generation()) return;
+                final String path = currentPath(c);
+                String dimmed = prefs(c).getString(DIMMED_PATH, null);
+                if (path == null || !path.equals(dimmed)) return;  // not a guest we dimmed
                 if (backgroundRequested) return;  // user already left again; a new sleep is pending
                 Boolean on = PanelLink.guestScreenOn(c);
                 if (on != null && !on) {
@@ -145,15 +146,27 @@ final class BackgroundPowerSave {
                 } else {
                     Log.i(TAG, "guest already on or unreachable; no wake tap");
                 }
-                dimmedBoot = Integer.MIN_VALUE;
+                // Discharge the obligation regardless of the read result: the guest is either
+                // awake now or gone/unreachable, and a later guest on this path must not be
+                // woken on account of a sleep we performed for a previous one.
+                prefs(c).edit().remove(DIMMED_PATH).apply();
             }
         }, "wake-guest").start();
     }
 
-    /** A guest ended: forget any dim we owned for it. */
-    static void onGuestEnd(int boot) {
+    /** A guest ended: forget any sleep we owned for it, across process restarts too. */
+    static void onGuestEnd(Context c, int boot) {
         cancelPending();
         backgroundRequested = false;
-        if (dimmedBoot == boot) dimmedBoot = Integer.MIN_VALUE;
+        // Ownership is keyed by socket path, not generation, so it survives a reattach. Clear
+        // it here for the guest that just ended; a later guest on the same path starts undimmed.
+        clearOwner(c, currentPath(c));
+    }
+
+    /** Clear persisted ownership for the given socket path (called when that guest ends). */
+    static void clearOwner(Context c, String path) {
+        String dimmed = prefs(c).getString(DIMMED_PATH, null);
+        if (path != null && dimmed != null && dimmed.equals(path))
+            prefs(c).edit().remove(DIMMED_PATH).apply();
     }
 }

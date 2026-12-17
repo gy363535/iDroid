@@ -50,6 +50,10 @@ final class AudioLink {
     private Thread thread;
     private android.content.Context app;
     private volatile int latencyMs;
+    // When the current unbroken run of real PCM output began (0 while silent). A track can
+    // flip active for a single notification burst; power saving needs sustained playback,
+    // so callers use this to tell a few frames of alert audio from a song that keeps playing.
+    private volatile long activeSinceMs;
 
     /*
      * The audio link follows the guest system, not the panel Activity. The guest keeps running
@@ -81,13 +85,20 @@ final class AudioLink {
      */
     static synchronized AudioLink obtain(android.content.Context app, File path, int boot) {
         AudioLink a = live;
-        if (a == null || !a.isRunning() || !path.equals(a.livePath) || a.boot != boot) {
-            if (a != null) a.stop();  // a stale link from a previous boot/device
-            a = new AudioLink();
-            a.livePath = path;
+        if (a != null && a.isRunning() && path.equals(a.livePath)) {
+            // Same guest and same audio socket: a reconnect only advances the watcher
+            // generation (Kernel.boot on an inherited guest), it does not restart the guest.
+            // Keep the playing reader — stopping it here would tear down the track and cause
+            // an audible gap on every return. Just transfer ownership to the new generation
+            // so a later stopLive(generation) still retires this exact reader.
             a.boot = boot;
-            live = a;
+            return a;
         }
+        if (a != null) a.stop();  // a stale link from a previous boot/device
+        a = new AudioLink();
+        a.livePath = path;
+        a.boot = boot;
+        live = a;
         return a;
     }
 
@@ -154,6 +165,20 @@ final class AudioLink {
         return a == null ? 0 : a.outputLatencyMs();
     }
 
+    /**
+     * How long the live reader has been playing one unbroken stream of PCM, in ms; 0 when
+     * silent. Unlike a single latency sample this distinguishes a long song from a one-off
+     * alert/notification burst, so background power saving only backgrounds the guest's
+     * foreground app when playback is sustained. Silence (the track draining) resets it.
+     */
+    static long liveContinuousPlaybackMs() {
+        AudioLink a;
+        synchronized (AudioLink.class) { a = live; }
+        if (a == null || a.latencyMs <= 0) return 0;
+        long since = a.activeSinceMs;
+        return since == 0 ? 0 : android.os.SystemClock.uptimeMillis() - since;
+    }
+
     /** Whether the user opted in to system audio effects (normal mixer) for guest audio. */
     private boolean systemAudioEffects() {
         return app != null && Device.current(app) == Device.PHONE
@@ -184,6 +209,7 @@ final class AudioLink {
             t = thread;
         }
         latencyMs = 0;
+        activeSinceMs = 0;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
         }
@@ -327,6 +353,7 @@ final class AudioLink {
                             }
                             trackActive = false;
                             latencyMs = 0;
+                            activeSinceMs = 0;
                             written = 0;
                             played = 0;
                             s.setSoTimeout(0);
@@ -356,6 +383,7 @@ final class AudioLink {
                         latencyMs = clampSyncMs(halLatencyMs + target * 1000 / rate);
                         track.play();
                         trackActive = true;
+                        if (activeSinceMs == 0) activeSinceMs = android.os.SystemClock.uptimeMillis();
                         int w = writeFully(track, buf, usable);
                         written += w / frame;
                         level = target;
@@ -410,6 +438,7 @@ final class AudioLink {
                 if (running) Log.d(TAG, "audio link reconnect", e);
             } finally {
                 latencyMs = 0;
+                activeSinceMs = 0;
                 synchronized (this) {
                     socket = null;
                 }

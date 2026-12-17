@@ -125,6 +125,7 @@ struct Input {
   float azimuth;   // stylus azimuth angle in radians (0..2*pi, 0 = +X right, pi/2 = +Y down)
   float motion[10];  // device motion: attitude x, y, z, w, rotation rate, user acceleration
   uint64_t time_ns;  // touch, stylus, pointer, sensor, device motion: when, on the host's monotonic clock (0: now)
+  uint32_t seq;  // ringer key: monotonic position version from the host, for ordering across sockets
 };
 using InputSink = void (*)(const Input&);
 

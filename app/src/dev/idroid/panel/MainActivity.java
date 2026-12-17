@@ -282,7 +282,7 @@ public final class MainActivity extends Activity {
             // whose generation check skips a clean end. A restart's next onStart obtains a
             // fresh link bound to the new boot's socket path.
             AudioLink.stopLive();
-            BackgroundPowerSave.onGuestEnd(Kernel.generation());
+            BackgroundPowerSave.onGuestEnd(getApplicationContext(), Kernel.generation());
             if (!restart) {
                 runOnUiThread(this::finishAndRemoveTask);
                 return;
@@ -880,15 +880,17 @@ public final class MainActivity extends Activity {
         if (decor != null) decor.removeCallbacks(reapplyImmersive);
         if (mic != null) mic.focus(false);
         pendingQuickActions = false;
+        // Our own dialog taking focus does not hide the guest surface; capture it before
+        // setActive(false) dismisses it so the power-save decision sees the real state.
+        boolean ownDialog = quickActions != null && quickActions.isShowing();
         if (quickActions != null) quickActions.setActive(false);
-        // Any path that takes the panel to Android must trigger power saving — not just onStop.
-        // HOME key, gesture navigation, notification shade, split screen, or an iOS mis-touch
-        // that reshuffles the Activity state can stop at onPause. The latch in
-        // BackgroundPowerSave makes this safe to call alongside onStop/onWindowFocusChanged.
-        // Exception: entering picture-in-picture also pauses/focus-loses this Activity, but
-        // the iOS surface stays visibly on screen in the small window — dimming it there
-        // would blank a panel the user can still see. Only power-save when PiP is not showing.
-        if (!isInPictureInPictureMode()) BackgroundPowerSave.onBackground(getApplicationContext());
+        // Any path that takes the panel fully to Android must trigger power saving — not just
+        // onStop. The latch in BackgroundPowerSave makes this safe to call alongside
+        // onStop/onWindowFocusChanged. But the guest can still be visible when we lose focus:
+        // picture-in-picture keeps it in the small window, split-screen keeps it in its pane,
+        // and our own quick-actions dialog leaves it behind the dialog. Dimming in any of those
+        // states would blank a panel the user is still looking at. Base it on real visibility.
+        if (!guestHiddenFromView(ownDialog)) BackgroundPowerSave.onBackground(getApplicationContext());
         super.onPause();
     }
 
@@ -928,9 +930,21 @@ public final class MainActivity extends Activity {
             // Losing window focus is the earliest, most reliable "Android is in front" signal:
             // it also fires for the HOME key and gesture navigation where onStop may be delayed
             // or skipped. The latch in BackgroundPowerSave collapses this with onPause/onStop.
-            // Not while PiP is showing: the guest is still on screen in the small window.
-            if (!isInPictureInPictureMode()) BackgroundPowerSave.onBackground(getApplicationContext());
+            // Only when the guest is truly no longer on screen: PiP, split-screen and our own
+            // dialog all take focus while the guest surface stays visible.
+            if (!guestHiddenFromView(quickActions != null && quickActions.isShowing()))
+                BackgroundPowerSave.onBackground(getApplicationContext());
         }
+    }
+
+    /**
+     * Whether the guest surface is actually hidden from the user. Power saving must key off
+     * this, not off a single focus/pause callback: entering PiP, a split-screen pane gaining
+     * focus, or our own quick-actions dialog all remove window focus while the iOS surface is
+     * still on screen. Dimming there would blank a panel the user can still see.
+     */
+    private boolean guestHiddenFromView(boolean ownDialog) {
+        return !isInPictureInPictureMode() && !isInMultiWindowMode() && !ownDialog;
     }
 
     @Override

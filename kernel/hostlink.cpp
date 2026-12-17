@@ -180,6 +180,7 @@ void* touch_main(void* arg) {
       in.kind = Input::kKey;
       in.a = w[0] << 16 | (w[1] & 0xffff);
       in.b = w[2];
+      in.seq = w[3];  // ringer position version; other keys leave it 0
     } else if (magic == kStylusAttrMagic) {
       memcpy(&pen_pressure, &w[0], 4);
       memcpy(&pen_altitude, &w[1], 4);

@@ -2032,6 +2032,7 @@ struct HidService {
 std::mutex g_hid_lock;
 std::vector<HidService> g_hid;   // the services with a client
 bool g_ringer_on = true;         // the switch's position: at ring until the host says otherwise
+uint32_t g_ringer_seq = 0;       // newest position version applied; orders packets across control sockets
 struct { bool down, from_edge; int source; float x, y; } g_fingers[5];
 struct { bool in_range, touching; int source; float x, y; } g_stylus;
 struct {
@@ -2873,6 +2874,13 @@ void input_from_host(const hostlink::Input& in) {
       }
     }
   } else if (in.kind == hostlink::Input::kKey && in.a == (kUsagePageTelephony << 16 | kUsageRinger)) {
+    // Ringer updates can arrive on different control sockets (foreground outbox vs. a
+    // background control connection), so their arrival order is not their change order.
+    // The host stamps each with a monotonic version in w[3]; drop any older one so a late
+    // NORMAL packet cannot undo a newer SILENT. seq==0 is an older host without versions:
+    // keep the legacy behaviour and rely on the position check alone.
+    if (in.seq != 0 && (int32_t)(in.seq - g_ringer_seq) <= 0) return;
+    if (in.seq != 0) g_ringer_seq = in.seq;
     // Only emit a HID transition when the switch actually moves: PanelLink sends the
     // current ringer position on every reconnect (such as reopening the app), and
     // re-enqueuing an unchanged position injects a spurious ringer event into iOS (#1103).
