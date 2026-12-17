@@ -229,7 +229,7 @@
     <string name="settings_audio_effects_on">Route guest audio through the normal mixer so the device can apply system effects (e.g. Dolby Atmos / spatial audio, if supported by your device and headphones), which may improve sound quality. Turn off if you notice haptic-sync issues.</string>
     <string name="settings_audio_effects_off">Low-latency path (default), keeps ringtone and vibration in sync</string>
     <string name="settings_powersave">Background music power saving</string>
-    <string name="settings_powersave_on">When you switch to Android while iOS is playing music, put the guest screen to sleep so rendering stops (~70% less CPU) while the music keeps playing uninterrupted.</string>
+    <string name="settings_powersave_on">When you switch to Android while iOS is playing music, press HOME to background the foreground app and put the guest screen to sleep, cutting display rendering cost to save power (savings vary by device) while music keeps playing uninterrupted.</string>
     <string name="settings_powersave_off">Keep the guest screen on when switching to Android (default)</string>
     <string name="settings_camera">iPhone camera</string>
     <string name="settings_camera_detail">Turn off to reduce memory and GPU use when you don’t need the camera. Takes effect the next time iOS starts.</string>
