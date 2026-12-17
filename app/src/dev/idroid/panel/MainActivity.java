@@ -788,6 +788,10 @@ public final class MainActivity extends Activity {
         if (quickActions != null) quickActions.setActive(resumed && !small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
+            // Entering PiP keeps the iOS surface on screen in the small window. A preceding
+            // onPause/onWindowFocusChanged(false) may have scheduled (or already sent) a
+            // background sleep; cancel it and wake the guest so the PiP panel is not blank.
+            BackgroundPowerSave.onForeground(getApplicationContext());
             if (bootHelp != null) bootHelp.hide();
             syncPerformanceOverlay(true);
             panel.cancelTouches();
@@ -881,7 +885,10 @@ public final class MainActivity extends Activity {
         // HOME key, gesture navigation, notification shade, split screen, or an iOS mis-touch
         // that reshuffles the Activity state can stop at onPause. The latch in
         // BackgroundPowerSave makes this safe to call alongside onStop/onWindowFocusChanged.
-        BackgroundPowerSave.onBackground(getApplicationContext());
+        // Exception: entering picture-in-picture also pauses/focus-loses this Activity, but
+        // the iOS surface stays visibly on screen in the small window — dimming it there
+        // would blank a panel the user can still see. Only power-save when PiP is not showing.
+        if (!isInPictureInPictureMode()) BackgroundPowerSave.onBackground(getApplicationContext());
         super.onPause();
     }
 
@@ -921,7 +928,8 @@ public final class MainActivity extends Activity {
             // Losing window focus is the earliest, most reliable "Android is in front" signal:
             // it also fires for the HOME key and gesture navigation where onStop may be delayed
             // or skipped. The latch in BackgroundPowerSave collapses this with onPause/onStop.
-            BackgroundPowerSave.onBackground(getApplicationContext());
+            // Not while PiP is showing: the guest is still on screen in the small window.
+            if (!isInPictureInPictureMode()) BackgroundPowerSave.onBackground(getApplicationContext());
         }
     }
 
@@ -971,9 +979,16 @@ public final class MainActivity extends Activity {
             // socket every 500 ms — onStop no longer stops it, so it would leak for the life
             // of the process. Bind the reader to the confirmed boot's generation so an old
             // watcher cannot retire the replacement's reader.
-            if (state == Kernel.State.RUNNING) {
+            // Acquire the speaker reader only when this boot is still ours: a reconnect can
+            // finish after onStop retired startLink, and a guest that exited in that window
+            // would otherwise leave a reader retrying its dead socket with no watcher left
+            // (onEnd already consumed) for the life of the process. Both checks are the same
+            // link/generation guards used for the mic and the boot watcher above.
+            if (state == Kernel.State.RUNNING && link == startLink && !startLink.stopped()
+                    && !Kernel.ended()) {
+                final int boot = Kernel.generation();
                 final java.io.File soundPath = AudioLink.socketPath(app);
-                final AudioLink startSound = AudioLink.obtain(app, soundPath, Kernel.generation());
+                final AudioLink startSound = AudioLink.obtain(app, soundPath, boot);
                 sound = startSound;
                 startSound.start(app, soundPath);
             }

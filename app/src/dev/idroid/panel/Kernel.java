@@ -741,6 +741,11 @@ final class Kernel {
                         if (boot != generation || process != null) return;
                         ++generation;
                     }
+                    // An earlier process's guest we reconnected to has exited. No onEnd or
+                    // boot watcher runs for a reattach, so retire the speaker reader bound to
+                    // this boot here: otherwise it retries a dead audio socket forever after
+                    // the user reconnects once and the guest later goes away.
+                    AudioLink.stopLive(boot);
                     WifiLink.stop();
                     return;
                 }

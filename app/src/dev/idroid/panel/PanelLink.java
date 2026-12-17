@@ -84,6 +84,12 @@ final class PanelLink {
     // replay a stale default over the guest's current position.
     private static volatile boolean ringer = true;  // at ring, until the phone says otherwise
     private static volatile boolean ringerSet;
+    // A monotonic version for the guest-visible ringer position. Every remembered change
+    // advances it; delivery records the newest version it applied. A control-socket send
+    // and the foreground link's ordered outbox are two different transports, so without
+    // this guard a stale task could write a value after a newer one had already landed.
+    private static volatile long ringerSeq;
+    private static volatile long ringerDeliveredSeq = -1;
     // Background ring/silent changes arrive in bursts (SILENT -> VIBRATE -> NORMAL). Each was
     // opened on its own thread and socket, so two quick changes could land at the guest in
     // reverse order and leave it audible after Android was silenced. Serialize delivery on one
@@ -260,6 +266,7 @@ final class PanelLink {
      * the stale default when the link comes back.
      */
     static void rememberRinger(boolean ring) {
+        if (!ringerSet || ringer != ring) ringerSeq++;  // advance only on a real change
         ringer = ring;
         ringerSet = true;
     }
@@ -284,10 +291,16 @@ final class PanelLink {
         // is connected it owns delivery through its ordered outbox (the connect handshake also
         // reads the cache), so a stray control socket cannot overwrite the newer position.
         RINGER_DELIVERY.execute(() -> {
-            final boolean latest = ringer;  // newest cached position, not the queued one
+            // Read the newest cached position AND its version together under one read of the
+            // volatile pair, so a coalesced burst cannot apply a stale position after a newer
+            // one. ringerSeq only advances on a real change, so equal-version tasks are drops.
+            final long seq = ringerSeq;
+            if (seq <= ringerDeliveredSeq) return;  // a newer position already hit the guest
+            final boolean latest = ringer;
             PanelLink live = connectedInstance();
             if (live != null) live.ringerOnOutbox(latest);  // ordered, no competing socket
             else sendRingerToGuest(app, latest);            // background control connection
+            ringerDeliveredSeq = seq;  // record the newest applied version
         });
     }
 
