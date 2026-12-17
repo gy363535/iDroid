@@ -58,9 +58,8 @@ int g_touch_rotate = 0;
 
 namespace {
 std::atomic<bool>* g_panel_on;
+void swaps_blank();  // defined below in this anonymous namespace: stops presenting frames while the panel sleeps
 }
-
-void swaps_blank();  // defined below: stops presenting frames while the panel sleeps
 
 // Applies an 'IDSL' display-power request. Mirrors IOMobileFramebuffer's selector 12
 // (RequestPowerChange): the panel's shared on/off flag flips, the host's power message
