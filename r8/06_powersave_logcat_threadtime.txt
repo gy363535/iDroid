@@ -1,0 +1,18 @@
+12-18 01:45:45.162 26931 20485 I iDroidPowerSave: power save prompt shown; awaiting explicit user action
+12-18 01:48:15.829 26931 24024 I iDroidPowerSave: guest HOME: app backgrounded for power save
+12-18 01:48:15.829 26931 24024 I iDroidPowerSave: panel power: sleep=true seq=185623 (HOME + IDSL)
+12-18 01:48:16.140 26931 24024 W iDroidPowerSave: panel power not confirmed after write: sleep=true
+12-18 01:48:16.140 26931 24024 I iDroidPowerSave: HOME + IDSL applied, reason=notification tap, path=/data/user/0/dev.idroid.panel/files/panel.sock
+12-18 01:50:09.378 26931 27615 I iDroidPowerSave: panel power: sleep=false seq=185736 (HOME + IDSL)
+12-18 01:50:09.411 26931 27615 I iDroidPowerSave: panel power confirmed: sleep=false
+12-18 01:50:09.411 26931 27615 I iDroidPowerSave: guest woken for foreground
+12-18 01:52:14.381 26931 31465 I iDroidPowerSave: power save prompt shown; awaiting explicit user action
+12-18 01:54:21.129 26931  2753 I iDroidPowerSave: power save prompt shown; awaiting explicit user action
+12-18 02:00:35.062 12559 12559 I iDroidPowerSave: no playback when leaving; skip power save prompt
+12-18 02:03:28.146 12559 13323 I iDroidPowerSave: guest HOME: app backgrounded for power save
+12-18 02:03:28.146 12559 13323 I iDroidPowerSave: panel power: sleep=true seq=186535 (HOME + IDSL)
+12-18 02:03:28.458 12559 13323 W iDroidPowerSave: panel power not confirmed after write: sleep=true
+12-18 02:03:28.459 12559 13323 I iDroidPowerSave: HOME + IDSL applied, reason=music-only opt-in, path=/data/user/0/dev.idroid.panel/files/panel.sock
+12-18 02:04:29.285 12559 16906 I iDroidPowerSave: panel power: sleep=false seq=186596 (HOME + IDSL)
+12-18 02:04:29.287 12559 16906 I iDroidPowerSave: panel power confirmed: sleep=false
+12-18 02:04:29.287 12559 16906 I iDroidPowerSave: guest woken for foreground

@@ -1,0 +1,16 @@
+gpu-host: the display: the app shows it
+gpu-host: the display: live refresh 120.0 Hz (8333332 ns)
+reims-vgpu: passes over 60.0 s: 38981 passes, 28556 restarts (0 skipped), 43846 in-pass barriers, 0 in-place reads, 0 shadow copies (0.0 MiB), 0 plane copies (0.0 MiB), 0 resolves, GPU 14657.1 ms
+reims-vgpu: passes over 60.0 s: 0 passes, 0 restarts (0 skipped), 0 in-pass barriers, 0 in-place reads, 0 shadow copies (0.0 MiB), 0 plane copies (0.0 MiB), 0 resolves, GPU 0.0 ms
+reims-vgpu: passes over 60.0 s: 0 passes, 0 restarts (0 skipped), 0 in-pass barriers, 0 in-place reads, 0 shadow copies (0.0 MiB), 0 plane copies (0.0 MiB), 0 resolves, GPU 0.0 ms
+reims-vgpu: passes over 60.0 s: 197 passes, 116 restarts (0 skipped), 238 in-pass barriers, 0 in-place reads, 0 shadow copies (0.0 MiB), 0 plane copies (0.0 MiB), 0 resolves, GPU 155.1 ms
+gpu-host: the display: the app has no surface
+reims-vgpu: passes over 60.0 s: 5727 passes, 3046 restarts (0 skipped), 8414 in-pass barriers, 0 in-place reads, 0 shadow copies (0.0 MiB), 0 plane copies (0.0 MiB), 0 resolves, GPU 1069.3 ms
+reims-vgpu: passes over 60.0 s: 29 passes, 8 restarts (0 skipped), 26 in-pass barriers, 0 in-place reads, 0 shadow copies (0.0 MiB), 0 plane copies (0.0 MiB), 0 resolves, GPU 12.0 ms
+gpu-host: the display: the app shows it
+reims-vgpu: passes over 60.0 s: 51827 passes, 29267 restarts (0 skipped), 10464 in-pass barriers, 0 in-place reads, 0 shadow copies (0.0 MiB), 0 plane copies (0.0 MiB), 1 resolves, GPU 16696.8 ms
+gpu-host: the display: the app has no surface
+reims-vgpu: passes over 60.0 s: 8152 passes, 4659 restarts (0 skipped), 1334 in-pass barriers, 0 in-place reads, 0 shadow copies (0.0 MiB), 0 plane copies (0.0 MiB), 0 resolves, GPU 2703.5 ms
+gpu-host: the display: live refresh 60.0 Hz (16666665 ns)
+gpu-host: the display: the app shows it
+gpu-host: the display: live refresh 120.0 Hz (8333332 ns)
