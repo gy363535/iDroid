@@ -50,10 +50,6 @@ final class AudioLink {
     private Thread thread;
     private android.content.Context app;
     private volatile int latencyMs;
-    // When the current unbroken run of real PCM output began (0 while silent). A track can
-    // flip active for a single notification burst; power saving needs sustained playback,
-    // so callers use this to tell a few frames of alert audio from a song that keeps playing.
-    private volatile long activeSinceMs;
 
     /*
      * The audio link follows the guest system, not the panel Activity. The guest keeps running
@@ -195,7 +191,6 @@ final class AudioLink {
             t = thread;
         }
         latencyMs = 0;
-        activeSinceMs = 0;
         if (s != null) {
             try { s.close(); } catch (IOException ignored) { }
         }
@@ -339,7 +334,6 @@ final class AudioLink {
                             }
                             trackActive = false;
                             latencyMs = 0;
-                            activeSinceMs = 0;
                             written = 0;
                             played = 0;
                             s.setSoTimeout(0);
@@ -369,7 +363,6 @@ final class AudioLink {
                         latencyMs = clampSyncMs(halLatencyMs + target * 1000 / rate);
                         track.play();
                         trackActive = true;
-                        if (activeSinceMs == 0) activeSinceMs = android.os.SystemClock.uptimeMillis();
                         int w = writeFully(track, buf, usable);
                         written += w / frame;
                         level = target;
@@ -424,7 +417,6 @@ final class AudioLink {
                 if (running) Log.d(TAG, "audio link reconnect", e);
             } finally {
                 latencyMs = 0;
-                activeSinceMs = 0;
                 synchronized (this) {
                     socket = null;
                 }

@@ -872,11 +872,6 @@ public final class MainActivity extends Activity {
         if (mic != null) mic.focus(false);
         pendingQuickActions = false;
         if (quickActions != null) quickActions.setActive(false);
-        // Power saving is authorised ONLY by onStop, which fires when the surface is really
-        // gone from the screen. onPause and focus loss are provisional: a system permission
-        // dialog (e.g. the camera request) or our own quick-actions sheet takes focus while the
-        // guest stays visible underneath, and dimming there would blank a panel the user can
-        // still see. Waking on the matching resume/focus callbacks stays unconditional.
         super.onPause();
     }
 
@@ -910,9 +905,6 @@ public final class MainActivity extends Activity {
             volumeKeys.cancel();
             if (macControls != null) scheduleKeyRelease();
             if (decor != null) decor.removeCallbacks(reapplyImmersive);
-            // Focus loss is provisional and never authorizes sleep: a system permission dialog
-            // or a transient overlay removes focus while the guest stays visible. Only onStop,
-            // which means the surface truly left the screen, starts power saving.
         }
     }
 
