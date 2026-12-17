@@ -29,7 +29,6 @@ final class PanelLink {
     private static final int WHEEL = 0x52434449;  // 'IDCR'
     private static final int TIME = 0x4D544449;   // 'IDTM'
     private static final int NO_PICTURES = 0x504E4449;  // 'IDNP'
-    private static final int SLEEP = 0x4C534449;  // 'IDSL': guest display power (direct, not a HID key)
     private static final int SENSOR_RATE = 0x52534449;  // 'IDSR'
     private static final int SENSOR = 0x4E534449;       // 'IDSN'
     private static final int DEVICE_MOTION = 0x4D444449;  // 'IDDM'
@@ -98,16 +97,6 @@ final class PanelLink {
     private static volatile RingerState ringerState = new RingerState(
             true, Math.max(1L, android.os.SystemClock.elapsedRealtime() / 1000L));
     private static volatile long ringerDeliveredSeq = 0;
-    /** Ordered display-power request version, strictly increasing across requests and app
-     *  restarts (uptime seconds are monotonic). The guest drops a stale version so a delayed
-     *  sleep cannot undo a wake issued after the panel came back. */
-    private static final java.util.concurrent.atomic.AtomicLong POWER_SEQ =
-            new java.util.concurrent.atomic.AtomicLong(0);
-
-    private static int nextPowerSeq() {
-        long sec = android.os.SystemClock.elapsedRealtime() / 1000L;
-        return (int) POWER_SEQ.updateAndGet(prev -> Math.max(prev + 1, sec));
-    }
     // Background ring/silent changes arrive in bursts (SILENT -> VIBRATE -> NORMAL). Each was
     // opened on its own thread and socket, so two quick changes could land at the guest in
     // reverse order and leave it audible after Android was silenced. Serialize delivery on one
@@ -365,91 +354,6 @@ final class PanelLink {
     private void sendRinger() {  // the telephony page's Ringer key, down at ring
         RingerState s = ringerState;
         send(packet(KEY).putInt(0x0B).putInt(0x2E).putInt(s.ring ? 1 : 0).putInt((int) s.seq));
-    }
-
-    /**
-     * Puts the guest's built-in display to sleep or wakes it, over a short control-only
-     * connection that works after onStop closed the panel link. Unlike a HID power key (which
-     * iDroid's no-lock-screen design ignores), this drives the IOMobileFramebuffer power state
-     * directly: iOS stops presenting frames while asleep, so the idle GPU host stops burning
-     * CPU while the guest keeps playing music through the still-live audio link. Idempotent —
-     * callers read the current state first via guestScreenOn.
-     */
-    static boolean panelPower(android.content.Context c, final boolean sleep) {
-        File path = socketPath(c);
-        if (!path.exists()) return false;  // no guest listening (off, or switching devices)
-        // Synchronous on purpose: callers run on a serialized background worker and hold the
-        // sleep/wake lock. Writing here (not on a detached thread) guarantees the power frame
-        // lands before the lock is released, so a wake can never observe a stale display state
-        // and let an in-flight sleep darken a panel the user already came back to.
-        try (HostSocket s = HostSocket.connect(path)) {
-            OutputStream out = s.getOutputStream();
-            out.write(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0).array());
-            // Only sleep the guest's display (IDSL), never inject HOME. The speaker link is
-            // a single mixed PCM stream with no metadata about which app produced it, so a
-            // game, a video or a long alert is indistinguishable from background-capable
-            // music. Pressing HOME would background the guest's foreground app and break
-            // playback that cannot continue in the background. Sleeping the panel is lossless:
-            // iOS stops presenting frames (the idle GPU host stops rendering) while the app
-            // stays in the foreground and audio keeps flowing through the independent
-            // AudioLink. The app resumes exactly where it was when the panel wakes.
-            // w[1] carries a strictly ordered version. The guest drops any older request, so a
-            // sleep applied late on its input thread can never undo a wake issued after the
-            // user returned — regardless of connection or thread scheduling order.
-            int seq = nextPowerSeq();
-            out.write(packet(SLEEP).putInt(sleep ? 1 : 0).putInt(seq).putInt(0).putInt(0).array());
-            out.flush();
-            android.util.Log.i("iDroidPowerSave", "panel power: sleep=" + sleep
-                    + " seq=" + seq + " (IDSL, display only)");
-        } catch (IOException ignored) {
-            // Guest went away between the check and the connect; report failure so the caller
-            // keeps ownership and retries instead of assuming the power change landed.
-            android.util.Log.w("iDroidPowerSave", "power write failed: " + ignored);
-            return false;
-        }
-
-        // A write completing on the socket is not proof the guest applied the change: the
-        // IDSL frame is handled on the guest's input thread, and a queued wake behind a sleep
-        // could otherwise leave the two applied out of order relative to our ACTION_LOCK.
-        // Read the guest's real panel power back (new connection, so it sees the applied
-        // state) and only report success once it matches the requested state.
-        for (int attempt = 0; attempt < 5; attempt++) {
-            Boolean on = guestScreenOn(c);
-            if (on != null && on == !sleep) {
-                android.util.Log.i("iDroidPowerSave", "panel power confirmed: sleep=" + sleep);
-                return true;
-            }
-            if (on == null) return false;  // guest vanished; caller keeps ownership to retry
-            try {
-                Thread.sleep(60);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-        }
-        android.util.Log.w("iDroidPowerSave", "panel power not confirmed after write: sleep=" + sleep);
-        return false;
-    }
-
-    /**
-     * Reads the guest's current screen-on state over a short control connection. A server's
-     * first message is POWER (hostlink.h), whose first int is non-zero while iOS's screen is on.
-     * Knowing this before sending a side-button tap keeps the toggle idempotent: we never wake
-     * a guest we meant to put to sleep, or sleep one we meant to wake. Null when unreadable.
-     */
-    static Boolean guestScreenOn(android.content.Context c) {
-        File path = socketPath(c);
-        if (!path.exists()) return null;
-        try (HostSocket s = HostSocket.connect(path)) {
-            s.setSoTimeout(600);
-            DataInputStream in = new DataInputStream(s.getInputStream());
-            byte[] header = new byte[16];
-            in.readFully(header);
-            ByteBuffer h = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
-            if (h.getInt() == POWER) return h.getInt() != 0;
-        } catch (IOException | RuntimeException ignored) {
-        }
-        return null;
     }
 
     /**

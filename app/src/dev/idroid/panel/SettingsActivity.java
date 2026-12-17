@@ -657,16 +657,6 @@ public final class SettingsActivity extends Activity {
                         AudioLink.reapplyEffects(getApplicationContext());
                         button.post(this::render);
                     });
-            // Background music power saving: when the panel goes to Android while a guest is
-            // playing, background the app (HOME) and drive the guest display power (IDSL) so
-            // rendering stops while audio keeps going through the live link (~70% less CPU).
-            boolean psOn = prefs.getBoolean(BackgroundPowerSave.ENABLED, false);
-            ui.switchRow(g, getString(R.string.settings_powersave),
-                    getString(psOn ? R.string.settings_powersave_on : R.string.settings_powersave_off), psOn,
-                    (button, checked) -> {
-                        prefs.edit().putBoolean(BackgroundPowerSave.ENABLED, checked).apply();
-                        button.post(this::render);
-                    });
         }
         if (Device.current(this).ios()) {
             LinearLayout priv = group(null);

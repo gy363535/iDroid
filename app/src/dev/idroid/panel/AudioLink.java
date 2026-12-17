@@ -165,22 +165,6 @@ final class AudioLink {
         return a == null ? 0 : a.outputLatencyMs();
     }
 
-    /**
-     * How long the live reader has been playing one unbroken stream of PCM, in ms; 0 when
-     * silent. Unlike a single latency sample this distinguishes a sustained stream from a
-     * one-off alert/notification burst, so background power saving only sleeps the guest's
-     * display when playback was already underway at the moment the panel left. (The display
-     * sleep is lossless — no HOME is injected — so an occasional misclassified game/video
-     * cannot interrupt playback.) Silence (the track draining) resets it.
-     */
-    static long liveContinuousPlaybackMs() {
-        AudioLink a;
-        synchronized (AudioLink.class) { a = live; }
-        if (a == null || a.latencyMs <= 0) return 0;
-        long since = a.activeSinceMs;
-        return since == 0 ? 0 : android.os.SystemClock.uptimeMillis() - since;
-    }
-
     /** Whether the user opted in to system audio effects (normal mixer) for guest audio. */
     private boolean systemAudioEffects() {
         return app != null && Device.current(app) == Device.PHONE

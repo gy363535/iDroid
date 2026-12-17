@@ -282,7 +282,6 @@ public final class MainActivity extends Activity {
             // whose generation check skips a clean end. A restart's next onStart obtains a
             // fresh link bound to the new boot's socket path.
             AudioLink.stopLive();
-            BackgroundPowerSave.onGuestEnd(getApplicationContext(), Kernel.generation());
             if (!restart) {
                 runOnUiThread(this::finishAndRemoveTask);
                 return;
@@ -788,10 +787,6 @@ public final class MainActivity extends Activity {
         if (quickActions != null) quickActions.setActive(resumed && !small);
         // The panel and audio stay connected until onStop. Release capture while minimized.
         if (small) {
-            // Entering PiP keeps the iOS surface on screen in the small window. A preceding
-            // onPause/onWindowFocusChanged(false) may have scheduled (or already sent) a
-            // background sleep; cancel it and wake the guest so the PiP panel is not blank.
-            BackgroundPowerSave.onForeground(getApplicationContext());
             if (bootHelp != null) bootHelp.hide();
             syncPerformanceOverlay(true);
             panel.cancelTouches();
@@ -863,10 +858,6 @@ public final class MainActivity extends Activity {
         applyPanelBrightness();
         applyImmersiveMode();
         syncPerformanceOverlay(isInPictureInPictureMode());
-        // Returning to the panel from Android: wake the guest for whichever away-path dimmed it.
-        // Pairs with the onPause/onWindowFocusChanged(false)/onStop triggers; the latch makes
-        // this idempotent if several resume callbacks fire for one switch.
-        BackgroundPowerSave.onForeground(getApplicationContext());
     }
 
     @Override
@@ -914,9 +905,6 @@ public final class MainActivity extends Activity {
                 quickActions.show();
             }
             applyImmersiveMode();
-            // Focus regained without a full onResume (e.g. returning from shade/split screen):
-            // wake a guest dimmed on the way out. Idempotent via BackgroundPowerSave's latch.
-            BackgroundPowerSave.onForeground(getApplicationContext());
         } else {
             returnKey.cancel();
             volumeKeys.cancel();
@@ -965,9 +953,6 @@ public final class MainActivity extends Activity {
             if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
             if (state != Kernel.State.FAILED) {
                 startLink.start(PanelLink.socketPath(app));
-                // Back on the panel: wake a guest we dimmed when the panel went to Android.
-                // Its audio was never stopped, so playback resumes without a gap.
-                BackgroundPowerSave.onForeground(app);
             }
             // Acquire the speaker reader ONLY for a running guest. NO_FIRMWARE and other
             // terminal boot results must not leave a process-wide reader retrying a dead
@@ -1227,12 +1212,6 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
-        // The panel is going to the Android side. If the user opted in, let the guest's
-        // screen sleep so iOS stops presenting frames (the idle GPU host is the main power
-        // cost) while its music, timers and notifications carry on over the still-live
-        // audio link. Deferred so a quick switch-back never flashes the guest's display.
-        final android.content.Context appCtx = getApplicationContext();
-        BackgroundPowerSave.onBackground(appCtx);
         if (mic != null) { mic.focus(false); mic = null; }
         View decor = getWindow().peekDecorView();
         if (decor != null) decor.removeCallbacks(releaseKeysIfUnfocused);
