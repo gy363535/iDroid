@@ -1,0 +1,4 @@
+12-18 01:11:24.891 23943 22482 I iDroidPowerSave: guest HOME: app backgrounded for power save
+12-18 01:11:24.891 23943 22482 I iDroidPowerSave: panel power: sleep=true seq=183412 (HOME + IDSL)
+12-18 01:11:25.205 23943 22482 W iDroidPowerSave: panel power not confirmed after write: sleep=true
+12-18 01:11:25.205 23943 22482 I iDroidPowerSave: guest display dimmed for background, path=/data/user/0/dev.idroid.panel/files/panel.sock

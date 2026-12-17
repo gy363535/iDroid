@@ -1,0 +1,84 @@
+[2026-12-18 01:10:18.091] ########## FULL A/B/C REPLAY START ##########
+[2026-12-18 01:10:18.446] device date: Fri Dec 18 01:10:20 CST 2026
+[2026-12-18 01:10:19.557] screenshot saved: r2_A_foreground.png (1047451 bytes)
+[2026-12-18 01:10:19.558] === SAMPLE START A-foreground ===
+[2026-12-18 01:11:19.704] === SAMPLE END A-foreground (wall=22.0s) ===
+[2026-12-18 01:11:19.704]     257.1%  binder:18177_2
+[2026-12-18 01:11:19.704]     183.2%  backboardd
+[2026-12-18 01:11:19.704]      83.4%  kgyouth
+[2026-12-18 01:11:19.704]      60.1%  videocodecd
+[2026-12-18 01:11:19.704]      22.1%  ev.idroid.panel
+[2026-12-18 01:11:19.704]      20.3%  audiomxd
+[2026-12-18 01:11:19.704]       7.0%  logd
+[2026-12-18 01:11:19.704]       6.1%  libidroidrelay.
+[2026-12-18 01:11:19.704]   CPU TOTAL = 654.4%  (100%=1core,800%=all)
+[2026-12-18 01:11:19.704]   TEMP = 48.0->48.8C (+0.8)
+[2026-12-18 01:11:19.704]   GPU FPS = None->None
+[2026-12-18 01:11:19.705]   AUDIO = start=True end=True all=YES
+[2026-12-18 01:11:20.475] logcat[iDroidPowerSave] -> r2_A_logcat.txt (0 lines)
+[2026-12-18 01:11:20.688] === PRESS HOME (trigger power save) ===
+[2026-12-18 01:11:26.176] logcat[iDroidPowerSave] -> r2_HOME_trigger_logcat.txt (4 lines)
+[2026-12-18 01:11:26.176]   LOG 12-18 01:11:24.891 23943 22482 I iDroidPowerSave: guest HOME: app backgrounded for power save
+[2026-12-18 01:11:26.177]   LOG 12-18 01:11:24.891 23943 22482 I iDroidPowerSave: panel power: sleep=true seq=183412 (HOME + IDSL)
+[2026-12-18 01:11:26.177]   LOG 12-18 01:11:25.205 23943 22482 W iDroidPowerSave: panel power not confirmed after write: sleep=true
+[2026-12-18 01:11:26.177]   LOG 12-18 01:11:25.205 23943 22482 I iDroidPowerSave: guest display dimmed for background, path=/data/user/0/dev.idroid.panel/files/panel.sock
+[2026-12-18 01:11:27.924] screenshot saved: r2_B_android_side.png (1321967 bytes)
+[2026-12-18 01:11:27.924] === SAMPLE START B-powersave ===
+[2026-12-18 01:12:37.495] === SAMPLE END B-powersave (wall=22.0s) ===
+[2026-12-18 01:12:37.495]      57.9%  kgyouth
+[2026-12-18 01:12:37.495]      44.0%  audiomxd
+[2026-12-18 01:12:37.495]       8.9%  YouthWidgetExte
+[2026-12-18 01:12:37.495]       8.5%  SpringBoard
+[2026-12-18 01:12:37.495]       7.8%  chronod
+[2026-12-18 01:12:37.495]       7.3%  ev.idroid.panel
+[2026-12-18 01:12:37.495]       7.3%  runningboardd
+[2026-12-18 01:12:37.495]       5.9%  dasd
+[2026-12-18 01:12:37.495]   CPU TOTAL = 177.5%  (100%=1core,800%=all)
+[2026-12-18 01:12:37.495]   TEMP = 38.2->37.5C (-0.8)
+[2026-12-18 01:12:37.495]   GPU FPS = 0.0->0.0
+[2026-12-18 01:12:37.495]   AUDIO = start=True end=True all=YES
+[2026-12-18 01:12:37.678] gpu-host.log tail -> r2_gpu_host.txt
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.00 s (121 presents asked, 120 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 121 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 120 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.00 s (121 presents asked, 121 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 120 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.01 s (121 presents asked, 121 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.01 s (121 presents asked, 120 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.01 s (121 presents asked, 122 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 120 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.01 s (121 presents asked, 121 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.00 s (121 presents asked, 121 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 119 frames to the app in 1.00 s (119 presents asked, 119 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 119 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 120 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 120 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.01 s (121 presents asked, 121 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 121 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 120 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.00 s (121 presents asked, 121 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.01 s (121 presents asked, 121 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 119 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 120 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.00 s (121 presents asked, 122 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 119 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 121 frames to the app in 1.01 s (121 presents asked, 121 released, 0 dropped, 0 waits for release, 3 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: 120 frames to the app in 1.00 s (120 presents asked, 121 released, 0 dropped, 0 waits for release, 2 held)
+[2026-12-18 01:12:37.678]   GPU gpu-host: the display: the app has no surface
+[2026-12-18 01:12:37.678]   GPU reims-vgpu: passes over 60.0 s: 67026 passes, 41056 restarts (0 skipped), 6013 in-pass barriers, 0 in-place reads, 0 shadow copies (0.0 MiB), 0 plane copies (0.
+[2026-12-18 01:12:37.678] === WAKE (return to panel) ===
+[2026-12-18 01:12:48.396] screenshot saved: r2_C_restored.png (2856975 bytes)
+[2026-12-18 01:12:48.396] === SAMPLE START C-wake ===
+[2026-12-18 01:13:55.925] === SAMPLE END C-wake (wall=22.0s) ===
+[2026-12-18 01:13:55.925]      49.5%  kgyouth
+[2026-12-18 01:13:55.925]      38.3%  audiomxd
+[2026-12-18 01:13:55.925]      14.1%  ev.idroid.panel
+[2026-12-18 01:13:55.925]       8.4%  YouthWidgetExte
+[2026-12-18 01:13:55.925]       7.9%  chronod
+[2026-12-18 01:13:55.925]       7.7%  SpringBoard
+[2026-12-18 01:13:55.925]       6.8%  runningboardd
+[2026-12-18 01:13:55.925]       5.8%  dasd
+[2026-12-18 01:13:55.925]   CPU TOTAL = 170.4%  (100%=1core,800%=all)
+[2026-12-18 01:13:55.925]   TEMP = 37.5->37.7C (+0.2)
+[2026-12-18 01:13:55.925]   GPU FPS = 0.0->0.0
+[2026-12-18 01:13:55.925]   AUDIO = start=True end=True all=YES
