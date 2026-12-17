@@ -75,9 +75,18 @@ void necp_reset(NecpReset how);
 // The value of an entitlement in a program's code signature (codesign.cpp): false when it
 // is absent or false; otherwise out gets its first string, or "true".
 bool entitlement(const char* guest_path, const char* key, char* out, size_t cap);
+void codesign_before_fork();
+void codesign_after_fork(bool child);
 
 // Shared lock for file status flag changes, initialized before the first fork.
 void init_status_lock();
+int spawn_open(const char* name, int flags, unsigned mode);
+Sys checked_truncate(const char* name, int64_t length);
+bool is_open_receiver(int fd);
+bool begin_open_exec();
+void end_open_exec();
+void open_before_fork();
+void open_after_fork(bool child);
 
 // Serialize close and replacement against file range operations.
 void reset_fd_slots_after_fork();
