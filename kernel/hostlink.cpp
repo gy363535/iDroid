@@ -73,6 +73,7 @@ constexpr uint32_t kKeyMagic = 0x594b4449;    // 'IDKY'
 constexpr uint32_t kWheelMagic = 0x52434449;  // 'IDCR'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
+constexpr uint32_t kSleepMagic = 0x4c534449;       // 'IDSL': guest display power (sleep/wake)
 constexpr uint32_t kCursorOptInMagic = 0x55434449;  // 'IDCU'
 constexpr uint32_t kSensorRateMagic = 0x52534449;  // 'IDSR'
 constexpr uint32_t kSensorMagic = 0x4e534449;      // 'IDSN'
@@ -86,6 +87,7 @@ uint32_t g_host_changes = 0;  // those of pictures the GPU's host shows itself (
 std::atomic<bool (*)(Picture*)> g_scanout_lock{nullptr};
 std::atomic<void (*)()> g_scanout_unlock{nullptr};
 bool g_power = true;
+std::atomic<void (*)(bool sleep)> g_panel_sleep_cb{nullptr};  // set by IOMobileFramebuffer's owner
 uint32_t g_brightness = 0;  // slider + 1, zero until CoreBrightness publishes a position
 uint32_t g_sensor_us[kSensors + 1] = {};  // by Sensor: how often iOS wants its samples, 0 none (under g_lock)
 uint32_t g_cursor_img_seq = 0;  // under g_lock
@@ -184,6 +186,13 @@ void* touch_main(void* arg) {
       pthread_mutex_lock(&g_lock);
       client->host_shown = w[0] == 0;
       pthread_mutex_unlock(&g_lock);
+      continue;
+    } else if (magic == kSleepMagic) {
+      // Drive the built-in panel's power directly. The app sends HOME before this (so a
+      // foreground music app backgrounds and stops its UI renders), then this 'IDSL' frame
+      // sleeps the panel so the idle GPU host stops presenting frames too. Guarded by the
+      // owner's callback: without an IOMobileFramebuffer client there is no panel to sleep.
+      if (void (*cb)(bool) = g_panel_sleep_cb.load()) cb(w[0] != 0);
       continue;
     } else if (magic == kCursorOptInMagic) {
       pthread_mutex_lock(&g_lock);
@@ -1622,6 +1631,10 @@ void power(bool on) {
   g_power = on;
   pthread_cond_broadcast(&g_cond);
   pthread_mutex_unlock(&g_lock);
+}
+
+void set_panel_sleep_callback(void (*callback)(bool sleep)) {
+  g_panel_sleep_cb.store(callback);
 }
 
 void sensor_interval(Sensor sensor, uint32_t us) {

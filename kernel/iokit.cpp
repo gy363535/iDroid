@@ -59,9 +59,23 @@ namespace {
 std::atomic<bool>* g_panel_on;
 }
 
+void swaps_blank();  // defined below: stops presenting frames while the panel sleeps
+
+// Applies an 'IDSL' display-power request. Mirrors IOMobileFramebuffer's selector 12
+// (RequestPowerChange): the panel's shared on/off flag flips, the host's power message
+// follows, and sleeping blanks the presented frames so the idle GPU host stops rendering.
+static void panel_sleep_request(bool sleep) {
+  if (!g_panel_on) return;
+  const bool on = !sleep;
+  g_panel_on->store(on, std::memory_order_release);
+  hostlink::power(on);
+  if (!on) swaps_blank();
+}
+
 void init_panel_power() {
   // As iBoot leaves the display. All IOMobileFramebuffer clients see the same panel.
   g_panel_on = new (shm::alloc(sizeof(*g_panel_on))) std::atomic<bool>(true);
+  hostlink::set_panel_sleep_callback(panel_sleep_request);
 }
 
 namespace {

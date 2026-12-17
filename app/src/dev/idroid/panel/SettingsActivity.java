@@ -395,6 +395,17 @@ public final class SettingsActivity extends Activity {
                         AudioLink.reapplyEffects(getApplicationContext());
                         button.post(this::render);
                     });
+            // Background music power saving: when the panel goes to Android while a guest is
+            // playing, put its screen to sleep (HOME backgrounds the app, IDSL powers the
+            // display) so rendering stops while audio keeps going through the live link. The
+            // guest keeps playing; only its idle display/UI rendering is cut.
+            boolean psOn = prefs.getBoolean(BackgroundPowerSave.ENABLED, false);
+            ui.switchRow(g, getString(R.string.settings_powersave),
+                    getString(psOn ? R.string.settings_powersave_on : R.string.settings_powersave_off), psOn,
+                    (button, checked) -> {
+                        prefs.edit().putBoolean(BackgroundPowerSave.ENABLED, checked).apply();
+                        button.post(this::render);
+                    });
         }
         if (current == Device.WATCH) {
             // On a wrist by default: a watch on its charger shows Nightstand mode when left alone.
