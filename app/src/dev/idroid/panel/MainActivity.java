@@ -890,7 +890,10 @@ public final class MainActivity extends Activity {
         // picture-in-picture keeps it in the small window, split-screen keeps it in its pane,
         // and our own quick-actions dialog leaves it behind the dialog. Dimming in any of those
         // states would blank a panel the user is still looking at. Base it on real visibility.
-        if (!guestHiddenFromView(ownDialog)) BackgroundPowerSave.onBackground(getApplicationContext());
+        // guestHiddenFromView() is true exactly when the guest is no longer on screen. Sleep
+        // only then: in PiP, split-screen or behind our own dialog the surface stays visible,
+        // and dimming it would blank a panel the user is still looking at.
+        if (guestHiddenFromView(ownDialog)) BackgroundPowerSave.onBackground(getApplicationContext());
         super.onPause();
     }
 
@@ -932,7 +935,7 @@ public final class MainActivity extends Activity {
             // or skipped. The latch in BackgroundPowerSave collapses this with onPause/onStop.
             // Only when the guest is truly no longer on screen: PiP, split-screen and our own
             // dialog all take focus while the guest surface stays visible.
-            if (!guestHiddenFromView(quickActions != null && quickActions.isShowing()))
+            if (guestHiddenFromView(quickActions != null && quickActions.isShowing()))
                 BackgroundPowerSave.onBackground(getApplicationContext());
         }
     }

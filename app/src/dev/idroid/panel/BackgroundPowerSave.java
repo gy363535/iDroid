@@ -28,8 +28,14 @@ final class BackgroundPowerSave {
     static final String ENABLED = "backgroundPowerSave";
     /** Persisted owner: panel socket path of a guest this feature put to sleep. */
     private static final String DIMMED_PATH = "powerSaveDimmedPath";
-    /** A track must play at least this long before HOME is allowed to background the app. */
-    private static final long MIN_PLAYBACK_MS = 3000L;
+    /** A track must play at least this long before HOME is allowed to background the app.
+     *  Long enough that a one-off notification, ringtone or alarm sting cannot trigger it. */
+    private static final long MIN_PLAYBACK_MS = 20000L;
+    /** Keep re-checking for sustained playback this long after leaving, then give up. Covers
+     *  a song that starts right as the user switches away (it is still a real session). */
+    private static final long PLAYBACK_WAIT_MS = 60000L;
+    /** Delay between re-checks while a track is still building up to MIN_PLAYBACK_MS. */
+    private static final long PLAYBACK_RECHECK_MS = 2000L;
 
     private static final android.os.Handler MAIN =
             new android.os.Handler(android.os.Looper.getMainLooper());
@@ -39,6 +45,8 @@ final class BackgroundPowerSave {
     // Several "left the panel" callbacks fire for one Android switch. Collapse them into one
     // sleep and one wake; safe to call from onPause/onWindowFocusChanged/onStop together.
     private static volatile boolean backgroundRequested;
+    /** When this stretch of "gone to Android" began, for the bounded playback wait. */
+    private static volatile long backgroundSinceMs;
 
     private BackgroundPowerSave() {}
 
@@ -60,11 +68,6 @@ final class BackgroundPowerSave {
         return p == null ? null : p.getAbsolutePath();
     }
 
-    /** True only for sustained guest playback, so a one-off alert cannot trigger HOME. */
-    private static boolean musicPlaying() {
-        return AudioLink.liveContinuousPlaybackMs() >= MIN_PLAYBACK_MS;
-    }
-
     /**
      * The panel is leaving for Android. Defer a little: a quick switch back (or a rotation)
      * should not flash the guest's screen, and the audio reader needs a moment to settle.
@@ -79,8 +82,19 @@ final class BackgroundPowerSave {
         // iOS-mis-touch case where the Activity moves through several callbacks in one switch.
         if (backgroundRequested) return;
         backgroundRequested = true;
+        backgroundSinceMs = android.os.SystemClock.uptimeMillis();
         cancelPending();
         if (!enabled(c)) return;
+        queueSleepCheck(c, 1200);
+    }
+
+    /**
+     * Checks once whether a long-running guest track justifies dimming. A track that has just
+     * begun (or not yet begun) is not a reason to give up on the whole session: we re-queue for
+     * a bounded window so a song started right as the user left still gets power saving, while
+     * a one-off alert (which drains well before MIN_PLAYBACK_MS) never backgrounds the app.
+     */
+    private static void queueSleepCheck(final Context c, final long delayMs) {
         pendingSleep = () -> new Thread(() -> {
             synchronized (ACTION_LOCK) {
                 // Re-check after any blocking work: the user may have returned while this
@@ -89,12 +103,21 @@ final class BackgroundPowerSave {
                         || Device.current(c) != Device.PHONE) return;
                 final String path = currentPath(c);
                 if (path == null) return;
-                // Sustained playback only: HOME backgrounds the guest's foreground app, so a
-                // short alert or a notification sound must never move the user's app away.
-                if (!musicPlaying()) {
-                    Log.i(TAG, "no sustained guest playback; skip power save");
+
+                final long played = AudioLink.liveContinuousPlaybackMs();
+                if (played < MIN_PLAYBACK_MS) {
+                    // Not sustained yet. Retry within the window so a fresh track counts;
+                    // silence (played == 0) for the whole window is just not music playback.
+                    if (android.os.SystemClock.uptimeMillis() - backgroundSinceMs < PLAYBACK_WAIT_MS) {
+                        Log.i(TAG, "playback building up (" + played
+                                + "ms); re-check power save");
+                        queueSleepCheck(c, PLAYBACK_RECHECK_MS);
+                    } else {
+                        Log.i(TAG, "no sustained guest playback; skip power save");
+                    }
                     return;
                 }
+
                 Boolean on = PanelLink.guestScreenOn(c);
                 if (on == null) {
                     Log.i(TAG, "guest not reachable; skip dim");
@@ -105,15 +128,19 @@ final class BackgroundPowerSave {
                     return;  // not ours: do not promise a wake we did not earn
                 }
                 if (!backgroundRequested) return;
-                // HOME first (foreground app backgrounds, ~120 -> ~12 frames/s), then IDSL,
-                // in one synchronous control connection so the power write completes before
-                // this lock is released. No wake can observe a stale display state now.
-                PanelLink.panelPower(c, true);
+                // HOME first (foreground app backgrounds, ~120 -> ~12 frames/s), then IDSL.
+                // Only take ownership once the guest confirms it actually went to sleep: a
+                // failed/unconfirmed write means there is no sleep to owe a wake for, and
+                // recording it here would later dim a guest we never really put down.
+                if (!PanelLink.panelPower(c, true)) {
+                    Log.w(TAG, "dim not confirmed; skip owner");
+                    return;
+                }
                 prefs(c).edit().putString(DIMMED_PATH, path).apply();
                 Log.i(TAG, "guest dimmed for background, path=" + path);
             }
         }, "dim-guest").start();
-        MAIN.postDelayed(pendingSleep, 1200);
+        MAIN.postDelayed(pendingSleep, delayMs);
     }
 
     static void cancelPending() {
@@ -140,15 +167,28 @@ final class BackgroundPowerSave {
                 if (path == null || !path.equals(dimmed)) return;  // not a guest we dimmed
                 if (backgroundRequested) return;  // user already left again; a new sleep is pending
                 Boolean on = PanelLink.guestScreenOn(c);
-                if (on != null && !on) {
-                    PanelLink.panelPower(c, false);
+                if (on == null) {
+                    // Transient connect/read failure, not proof the guest is gone. Keep the
+                    // owner so a later onForeground (or reconnect) still owes this guest a
+                    // wake — dropping it here would strand a dimmed guest on a dark screen.
+                    Log.w(TAG, "guest unreachable on wake; keep owner for retry");
+                    return;
+                }
+                if (!on) {
+                    // Keep the owner unless the guest confirms it is awake. A wake write that
+                    // failed or was not applied must be retried on the next foreground event;
+                    // discharging here would strand a dimmed guest on a black screen.
+                    if (!PanelLink.panelPower(c, false)) {
+                        Log.w(TAG, "wake not confirmed; keep owner for retry");
+                        return;
+                    }
                     Log.i(TAG, "guest woken for foreground");
                 } else {
-                    Log.i(TAG, "guest already on or unreachable; no wake tap");
+                    Log.i(TAG, "guest already on; no wake tap");
                 }
-                // Discharge the obligation regardless of the read result: the guest is either
-                // awake now or gone/unreachable, and a later guest on this path must not be
-                // woken on account of a sleep we performed for a previous one.
+                // Discharge the obligation only once the guest is known awake (wake confirmed,
+                // or already on). A guest we could not reach or wake keeps its owner so a later
+                // onForeground still owes it a wake instead of leaving it dark.
                 prefs(c).edit().remove(DIMMED_PATH).apply();
             }
         }, "wake-guest").start();

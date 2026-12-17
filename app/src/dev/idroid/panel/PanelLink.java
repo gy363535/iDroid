@@ -91,7 +91,10 @@ final class PanelLink {
         final long seq;
         RingerState(boolean ring, long seq) { this.ring = ring; this.seq = seq; }
     }
-    private static volatile RingerState ringerState = new RingerState(true, 1);
+    // Start from the device uptime, not 1: a cold app start must not send a seq=1 handshake
+    // that a surviving guest (whose g_ringer_seq is already higher) would drop as stale.
+    private static volatile RingerState ringerState = new RingerState(
+            true, Math.max(1L, android.os.SystemClock.elapsedRealtime()));
     private static volatile long ringerDeliveredSeq = 0;
     // Background ring/silent changes arrive in bursts (SILENT -> VIBRATE -> NORMAL). Each was
     // opened on its own thread and socket, so two quick changes could land at the guest in
@@ -271,9 +274,16 @@ final class PanelLink {
     static void rememberRinger(boolean ring) {
         // Publish position+version atomically: build the next snapshot under the lock from the
         // latest one, and advance the version only for a real position change.
+        // The version must be monotonic across Android app process restarts, not just within
+        // one process: a surviving guest keeps g_ringer_seq, and a fresh process restarting at
+        // seq=1 would have every update dropped as stale. elapsedRealtime() keeps advancing
+        // while the device is up (an app restart does not reset it), so the guest accepts it.
         synchronized (PanelLink.class) {
             RingerState s = ringerState;
-            if (s.ring != ring) ringerState = new RingerState(ring, s.seq + 1);
+            if (s.ring != ring) {
+                long seq = Math.max(android.os.SystemClock.elapsedRealtime(), s.seq + 1);
+                ringerState = new RingerState(ring, seq);
+            }
         }
     }
 
@@ -304,9 +314,15 @@ final class PanelLink {
             final RingerState s = ringerState;
             if (s.seq <= ringerDeliveredSeq) return;  // a newer position already hit the guest
             PanelLink live = connectedInstance();
-            if (live != null) live.ringerOnOutbox(s);   // ordered, no competing socket
-            else sendRingerToGuest(app, s);             // background control connection
-            ringerDeliveredSeq = s.seq;  // record the newest applied version
+            // Only mark a version delivered when the write actually succeeded. A failed
+            // background connect must leave the version pending so the next change (or the
+            // connect handshake) retries — recording it here stranded the guest on a stale
+            // ringer position even though nothing was sent.
+            boolean sent = (live != null)
+                    ? live.ringerOnOutbox(s)   // ordered, no competing socket
+                    : sendRingerToGuest(app, s);  // background control connection
+            if (sent) ringerDeliveredSeq = s.seq;  // record the newest applied version
+            else android.util.Log.w("iDroidRinger", "version " + s.seq + " not delivered; will retry");
         });
     }
 
@@ -316,15 +332,17 @@ final class PanelLink {
         return p != null && p.connected() ? p : null;
     }
 
-    /** Sends a ring position on this link's ordered outbox (called from the ringer worker). */
-    private void ringerOnOutbox(RingerState s) {
+    /** Sends a ring position on this link's ordered outbox (called from the ringer worker).
+     *  Returns true only when the packet was queued on a live socket. */
+    private boolean ringerOnOutbox(RingerState s) {
         synchronized (queueLock) {
-            if (!running || socket == null) return;
+            if (!running || socket == null) return false;
             // w[3] carries the version so the guest can discard an older packet that arrives
             // late on a different control socket.
             outbox.enqueueInput(false, 0, packet(KEY).putInt(0x0B).putInt(0x2E)
                     .putInt(s.ring ? 1 : 0).putInt((int) s.seq).array());
             queueLock.notify();
+            return true;
         }
     }
 
@@ -341,9 +359,9 @@ final class PanelLink {
      * CPU while the guest keeps playing music through the still-live audio link. Idempotent —
      * callers read the current state first via guestScreenOn.
      */
-    static void panelPower(android.content.Context c, final boolean sleep) {
+    static boolean panelPower(android.content.Context c, final boolean sleep) {
         File path = socketPath(c);
-        if (!path.exists()) return;  // no guest listening (off, or switching devices)
+        if (!path.exists()) return false;  // no guest listening (off, or switching devices)
         // Synchronous on purpose: callers run on a serialized background worker and hold the
         // sleep/wake lock. Writing here (not on a detached thread) guarantees the power frame
         // lands before the lock is released, so a wake can never observe a stale display state
@@ -364,11 +382,34 @@ final class PanelLink {
             }
             out.write(packet(SLEEP).putInt(sleep ? 1 : 0).putInt(0).putInt(0).putInt(0).array());
             out.flush();
-            android.util.Log.i("iDroidPowerSave", "panel power: sleep=" + sleep
-                    + " (IDSL, no display stream)");
         } catch (IOException ignored) {
-            // Guest went away between the check and the connect; the next action retries.
+            // Guest went away between the check and the connect; report failure so the caller
+            // keeps ownership and retries instead of assuming the power change landed.
+            android.util.Log.w("iDroidPowerSave", "power write failed: " + ignored);
+            return false;
         }
+
+        // A write completing on the socket is not proof the guest applied the change: the
+        // IDSL frame is handled on the guest's input thread, and a queued wake behind a sleep
+        // could otherwise leave the two applied out of order relative to our ACTION_LOCK.
+        // Read the guest's real panel power back (new connection, so it sees the applied
+        // state) and only report success once it matches the requested state.
+        for (int attempt = 0; attempt < 5; attempt++) {
+            Boolean on = guestScreenOn(c);
+            if (on != null && on == !sleep) {
+                android.util.Log.i("iDroidPowerSave", "panel power confirmed: sleep=" + sleep);
+                return true;
+            }
+            if (on == null) return false;  // guest vanished; caller keeps ownership to retry
+            try {
+                Thread.sleep(60);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        android.util.Log.w("iDroidPowerSave", "panel power not confirmed after write: sleep=" + sleep);
+        return false;
     }
 
     /**
@@ -400,11 +441,11 @@ final class PanelLink {
      * ignores a repeat of the current position (#1103), so the change sticks after this
      * connection closes. No display stream is kept active by it.
      */
-    static void sendRingerToGuest(android.content.Context c, RingerState state) {
+    static boolean sendRingerToGuest(android.content.Context c, RingerState state) {
         // Called only from the single RINGER_DELIVERY worker: no inner thread, so a burst of
         // changes is delivered strictly in order and every packet carries the latest position.
         File path = socketPath(c);
-        if (!path.exists()) return;  // no guest listening (off, or switching devices)
+        if (!path.exists()) return false;  // no guest listening (off, or switching devices)
         try (HostSocket s = HostSocket.connect(path)) {
             OutputStream out = s.getOutputStream();
             out.write(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0).array());
@@ -413,9 +454,11 @@ final class PanelLink {
             out.flush();
             android.util.Log.i("iDroidRinger", "control frame delivered to guest: ring="
                     + state.ring + " seq=" + state.seq + " (NO_PICTURES + Ringer key, no display stream)");
+            return true;
         } catch (IOException ignored) {
             android.util.Log.w("iDroidRinger", "control connect failed: " + ignored);
-            // The guest went away between the check and the connect; the next change retries.
+            // The guest went away between the check and the connect; leave the version pending.
+            return false;
         }
     }
 
