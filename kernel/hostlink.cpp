@@ -95,7 +95,13 @@ bool g_power = true;
 // wake that arrives after a sleep must win even if the guest's input thread applies them out
 // of order across connections. seq==0 is an older host without versions (apply unconditionally).
 std::atomic<void (*)(bool sleep, uint32_t seq)> g_panel_sleep_cb{nullptr};
-uint32_t g_panel_sleep_seq = 0;  // newest power-request version applied (under g_lock)
+uint32_t g_panel_sleep_seq = 0;  // newest power-request version applied (under g_power_lock)
+// A dedicated lock serialises the ENTIRE validate-then-apply of a power request across all
+// panel input threads. It must not be g_lock: the applied callback calls hostlink::power(),
+// which itself takes g_lock. Without this, an older sleep could pass the version check,
+// release g_lock, be descheduled, then be applied AFTER a newer wake (which already passed
+// its own check) — leaving the panel dark despite the newer request.
+pthread_mutex_t g_power_lock = PTHREAD_MUTEX_INITIALIZER;
 uint32_t g_brightness = 0;  // slider + 1, zero until CoreBrightness publishes a position (this process)
 // Guest set_properties runs in children. The framebuffer-owning guest often serves the
 // panel; shm lets brightness() from any guest wake that process's IDPW path.
@@ -217,13 +223,18 @@ void* touch_main(void* arg) {
       // host that sends no version. Guarded by the owner's callback: without an
       // IOMobileFramebuffer client there is no panel to sleep.
       const uint32_t seq = w[1];
-      pthread_mutex_lock(&g_lock);
-      const bool stale = seq != 0 && g_panel_sleep_seq != 0
-          && (int32_t)(seq - g_panel_sleep_seq) <= 0;
-      if (!stale) g_panel_sleep_seq = seq;
-      pthread_mutex_unlock(&g_lock);
-      if (stale) continue;
-      if (void (*cb)(bool, uint32_t) = g_panel_sleep_cb.load()) cb(w[0] != 0, seq);
+      // Validate the version AND apply the complete power state under one dedicated lock, so
+      // two input threads can never interleave "old sleep checked -> new wake applied -> old
+      // sleep applied". Do not hold g_lock across the callback: hostlink::power() takes g_lock.
+      // Any guest frame that must agree with the applied state (e.g. the POWER report) reads
+      // g_power, which the callback updates under g_lock before releasing this lock.
+      pthread_mutex_lock(&g_power_lock);
+      const bool stale = power_request_stale(seq, g_panel_sleep_seq);
+      if (!stale) {
+        g_panel_sleep_seq = seq;
+        if (void (*cb)(bool, uint32_t) = g_panel_sleep_cb.load()) cb(w[0] != 0, seq);
+      }
+      pthread_mutex_unlock(&g_power_lock);
       continue;
     } else if (magic == kCursorOptInMagic) {
       pthread_mutex_lock(&g_lock);

@@ -665,8 +665,21 @@ public final class SettingsActivity extends Activity {
                     getString(psOn ? R.string.settings_powersave_on : R.string.settings_powersave_off), psOn,
                     (button, checked) -> {
                         prefs.edit().putBoolean(BackgroundPowerSave.ENABLED, checked).apply();
+                        BackgroundPowerSave.setEnabled(this, checked);
                         button.post(this::render);
                     });
+            if (psOn) {
+                // Narrower opt-in for people who only listen to music in the guest: an explicit,
+                // informed pre-authorisation to background the app without a per-switch prompt.
+                boolean autoOn = prefs.getBoolean(BackgroundPowerSave.AUTO_MUSIC_ONLY, false);
+                ui.switchRow(g, getString(R.string.settings_powersave_auto),
+                        getString(autoOn ? R.string.settings_powersave_auto_on
+                                : R.string.settings_powersave_auto_off), autoOn,
+                        (button, checked) -> {
+                            prefs.edit().putBoolean(BackgroundPowerSave.AUTO_MUSIC_ONLY, checked).apply();
+                            button.post(this::render);
+                        });
+            }
         }
         if (Device.current(this).ios()) {
             LinearLayout priv = group(null);

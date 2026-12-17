@@ -965,9 +965,19 @@ public final class MainActivity extends Activity {
             if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
             if (state != Kernel.State.FAILED) {
                 startLink.start(PanelLink.socketPath(app));
-                // Back on the panel: wake a guest we dimmed when the panel went to Android.
-                // Its audio was never stopped, so playback resumes without a gap.
-                BackgroundPowerSave.onForeground(app);
+                // A retired boot thread must NOT drive a foreground transition. While this
+                // boot was finishing, the user may have returned and left again: onStop would
+                // have retired startLink and scheduled a fresh background transition, and an
+                // unconditional onForeground here would clear that latch and wake a guest
+                // while the panel is still on the Android side. Keep the foreground latch on
+                // the Activity lifecycle thread; boot completion only asks for an idempotent
+                // wake retry, and only if this link is still current and the panel is visible.
+                runOnUiThread(() -> {
+                    if (link != startLink || startLink.stopped()) return;
+                    if (!resumed || isFinishing() || isDestroyed()
+                            || isInPictureInPictureMode()) return;
+                    BackgroundPowerSave.retryWake(app);
+                });
             }
             // Acquire the speaker reader ONLY for a running guest. NO_FIRMWARE and other
             // terminal boot results must not leave a process-wide reader retrying a dead

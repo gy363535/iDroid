@@ -187,6 +187,15 @@ void brightness(uint32_t slider);
 // request to the built-in panel (sleep/wake it). Null until that owner initializes.
 void set_panel_sleep_callback(void (*callback)(bool sleep, uint32_t seq));
 
+// Whether an incoming power request's version is stale relative to the newest one already
+// applied. Wrap-safe (32-bit signed subtraction), as this version counter increases for the
+// whole guest session. seq==0 is an older host that sends no version: always apply it.
+// Kept here so host tests exercise the exact predicate the input thread uses under
+// g_power_lock (validate-then-apply is serialised there, never split across connections).
+inline bool power_request_stale(uint32_t seq, uint32_t applied) {
+  return seq != 0 && applied != 0 && static_cast<int32_t>(seq - applied) <= 0;
+}
+
 // How often iOS wants a motion sensor's samples (microseconds between them, 0: none).
 void sensor_interval(Sensor sensor, uint32_t us);
 
