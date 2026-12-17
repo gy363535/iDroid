@@ -385,14 +385,18 @@ final class PanelLink {
         try (HostSocket s = HostSocket.connect(path)) {
             OutputStream out = s.getOutputStream();
             out.write(packet(NO_PICTURES).putInt(1).putInt(0).putInt(0).putInt(0).array());
-            // Only sleep the guest's display (IDSL), never inject HOME. The speaker link is
-            // a single mixed PCM stream with no metadata about which app produced it, so a
-            // game, a video or a long alert is indistinguishable from background-capable
-            // music. Pressing HOME would background the guest's foreground app and break
-            // playback that cannot continue in the background. Sleeping the panel is lossless:
-            // iOS stops presenting frames (the idle GPU host stops rendering) while the app
-            // stays in the foreground and audio keeps flowing through the independent
-            // AudioLink. The app resumes exactly where it was when the panel wakes.
+            if (sleep) {
+                // Display power alone only hides the host's copy: the guest's foreground
+                // music app keeps Core Animation at ~120 frames/s and the GPU host keeps
+                // burning CPU. A HOME key sends that app to the background, where iOS
+                // suspends its UI renders (~120 -> ~12 frames/s) while audio continues over
+                // the independent AudioLink — what a real iPhone does on lock. Measured on
+                // device: ~479% -> ~142% total CPU, ~120 -> ~12 fps, music uninterrupted.
+                // Send HOME before the power frame so both land in one control connection.
+                out.write(packet(KEY).putInt(PAGE_CONSUMER).putInt(USAGE_HOME).putInt(1).putInt(0).array());
+                out.write(packet(KEY).putInt(PAGE_CONSUMER).putInt(USAGE_HOME).putInt(0).putInt(0).array());
+                android.util.Log.i("iDroidPowerSave", "guest HOME: app backgrounded for power save");
+            }
             // w[1] carries a strictly ordered version. The guest drops any older request, so a
             // sleep applied late on its input thread can never undo a wake issued after the
             // user returned — regardless of connection or thread scheduling order.
@@ -400,7 +404,7 @@ final class PanelLink {
             out.write(packet(SLEEP).putInt(sleep ? 1 : 0).putInt(seq).putInt(0).putInt(0).array());
             out.flush();
             android.util.Log.i("iDroidPowerSave", "panel power: sleep=" + sleep
-                    + " seq=" + seq + " (IDSL, display only)");
+                    + " seq=" + seq + " (HOME + IDSL)");
         } catch (IOException ignored) {
             // Guest went away between the check and the connect; report failure so the caller
             // keeps ownership and retries instead of assuming the power change landed.

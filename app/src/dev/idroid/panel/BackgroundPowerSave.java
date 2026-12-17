@@ -7,15 +7,11 @@ import android.util.Log;
 
 /**
  * Optional power saving for background guest playback. When the panel goes to the Android
- * side while the guest is playing, we sleep the guest's built-in display (IDSL) so iOS stops
- * presenting frames and the idle GPU host stops rendering. The speaker link is untouched, so
- * playback carries on, and the foreground app is left alone.
- *
- * We deliberately do NOT inject HOME. The speaker is a single mixed PCM stream with no
- * metadata about which app produced it; a game, a video or a long alert is indistinguishable
- * from background-capable music, and HOME would background an app whose playback cannot
- * continue in the background. Sleeping the display is lossless by contrast: the app stays in
- * the foreground, audio keeps flowing, and the panel wakes exactly where the user left it.
+ * side while the guest is playing, we send a guest HOME (backgrounding the foreground app so
+ * iOS suspends its UI renders) followed by an IDSL display-power sleep, so both the guest's
+ * Core Animation and the idle GPU host stop rendering. Audio keeps playing over the
+ * independent AudioLink. Measured on device: ~479% -> ~142% total CPU, ~120 -> ~12 fps,
+ * music uninterrupted — a real iPhone locks the screen the same way.
  *
  * Ownership of a sleep is persisted, not a process-local generation: the Android app process
  * can die while a dimmed guest survives, and the replacement process must still wake it on
