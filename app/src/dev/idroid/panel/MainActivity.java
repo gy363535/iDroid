@@ -317,6 +317,10 @@ public final class MainActivity extends Activity {
         // Power Off in iOS: the system is off, and so is this window (the next start boots it).
         // Restart: it boots again, and the activity is made again for the new system's links.
         end = restart -> {
+            // The guest system ended (clean shutdown or restart): close its audio link, the
+            // definitive place that runs for both paths. A restart's next onStart obtains a
+            // fresh link bound to the new boot's socket.
+            AudioLink.stopLive();
             if (!restart) {
                 runOnUiThread(this::finishAndRemoveTask);
                 return;
@@ -736,6 +740,14 @@ public final class MainActivity extends Activity {
     static final String PIP = "picture-in-picture";
     /** Opt-in: normal AudioTrack path so system audio effects (Dolby, spatial) apply. */
     static final String AUDIO_EFFECTS = "audio-effects";
+    /** Background listening: keep guest audio playing through Android Home / screen lock,
+     *  follow the phone's ring/silent switch in the background, and apply audio-effect changes
+     *  to the live track. Default on; only exposed on iPhone. */
+    static final String BACKGROUND_AUDIO = "background-audio";
+
+    static boolean backgroundAudio(android.content.Context c) {
+        return c.getSharedPreferences("panel", 0).getBoolean(BACKGROUND_AUDIO, true);
+    }
     private boolean resumed;
 
     static boolean hasPip(android.content.Context c) {
@@ -981,16 +993,15 @@ public final class MainActivity extends Activity {
         // PanelLink's connect handshake never sends its default (ring=true) ahead
         // of the actual Android ringer mode (#1103).
         startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
-        final AudioLink startSound = new AudioLink();
-        sound = startSound;
         syncMacDisplay();
         new Thread(() -> {  // (it looks for a running system at its panel socket first)
             boolean first = Setup.firstBoot(app);  // before the boot: it makes what tells
             BootStats previous = Kernel.stats;
             // The service follows the guest, not the Activity connection. Keep the
             // decision with boot so an old failure cannot stop a newer guest.
+            Kernel.State state;
             synchronized (Kernel.class) {
-                Kernel.State state = Kernel.boot(app);
+                state = Kernel.boot(app);
                 if (state != Kernel.State.RUNNING) {
                     BackgroundService.stop();
                     boolean gpu = state == Kernel.State.FAILED && Kernel.gpuRequired();
@@ -1013,7 +1024,20 @@ public final class MainActivity extends Activity {
             panel.observe(startLink, current, previous != current);
             if (orientationLock != null) orientationLock.onBootObserved(current, previous != current);
             startLink.start(PanelLink.socketPath(app));
-            startSound.start(app, AudioLink.socketPath(app));
+            // Acquire the speaker reader only for a running guest that this boot still owns.
+            // The link is process-wide (AudioLink.obtain) and survives Activity stops so audio
+            // continues through Android Home and screen lock; it is retired when the guest
+            // system actually ends (Kernel lifecycle), not when this Activity stops. Bound to
+            // the boot generation so an old watcher cannot retire the replacement's reader.
+            if (state == Kernel.State.RUNNING && Device.current(app) == Device.PHONE
+                    && backgroundAudio(app)
+                    && link == startLink && !startLink.stopped() && !Kernel.ended()) {
+                final int boot = Kernel.generation();
+                final java.io.File soundPath = AudioLink.socketPath(app);
+                final AudioLink startSound = AudioLink.obtain(app, soundPath, boot);
+                sound = startSound;
+                startSound.start(app, soundPath);
+            }
             if (homeReady != null) {
                 // A new boot has now removed the previous marker. onStop retires the link
                 // before stopping these watches; check it under the same lock as stop().
@@ -1027,7 +1051,9 @@ public final class MainActivity extends Activity {
             if (Kernel.started()) watchBoot(app);
         }, "boot").start();
         if (!isInPictureInPictureMode()) openCameraLink();
-        haptics = HapticLink.open(this, startSound::outputLatencyMs);
+        // Follow the live reader, not this boot thread's local instance: changing the effects
+        // switch replaces the reader, and haptics must keep reading the new one's latency.
+        haptics = HapticLink.open(this, AudioLink::liveLatencyMs);
         volume = new VolumeLink(new java.io.File(Kernel.home(this), "volume.sock").getPath(),
                 this::onGuestVolume, mac ? this::syncMacVolume : this::decideReturn);
         linkDecided = false;  // the answer comes with this connection, before one of its records
@@ -1036,9 +1062,10 @@ public final class MainActivity extends Activity {
         // the new level instead of copying the speaker level to a headset.
         if (mac || watch) audio.registerAudioDeviceCallback(deviceCallback, volumeHandler);
         volumeHandler.postDelayed(volumePoll, 1000);
-        android.content.IntentFilter ringer = new android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
-        if (Build.VERSION.SDK_INT >= 33) registerReceiver(ringerMode, ringer, android.content.Context.RECEIVER_NOT_EXPORTED);
-        else registerReceiver(ringerMode, ringer);
+        // Android's ring/silent switch is observed by BackgroundService for the whole guest
+        // session (application context), so it keeps following the guest even when this
+        // Activity is destroyed with the guest still playing. No ringer receiver is registered
+        // here. The phone's own Power Save mode still adjusts refresh rate while in front.
         if (macExternal != null) macExternal.start();
         if (Device.current(this) == Device.PHONE) motionLink = MotionLink.start(this);
         if (Device.current(this).ios()) LocationLink.start(this);  // while iDroid is in front (where the permission is granted)
@@ -1065,17 +1092,6 @@ public final class MainActivity extends Activity {
             finish();
         }
     }
-
-    /**
-     * The phone's ringer mode, as iOS's ring/silent switch: silent or vibrate is the switch at
-     * silent. A phone with no switch would otherwise be taken for one at silent.
-     */
-    private final android.content.BroadcastReceiver ringerMode = new android.content.BroadcastReceiver() {
-        @Override
-        public void onReceive(android.content.Context context, android.content.Intent intent) {
-            link.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
-        }
-    };
 
     private final android.content.BroadcastReceiver powerSaveMode = new android.content.BroadcastReceiver() {
         @Override
@@ -1269,10 +1285,12 @@ public final class MainActivity extends Activity {
         volumeAtHide = audio.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
         panel.sampleFrames();
         if (mac || watch) audio.unregisterAudioDeviceCallback(deviceCallback);
-        unregisterReceiver(ringerMode);
         unregisterReceiver(powerSaveMode);
         if (volume != null) volume.stop();
-        if (sound != null) sound.stop();
+        // The guest keeps running in the background (BackgroundService): timers, notifications
+        // and audio all continue. Cutting the audio link here made the guest play into a closed
+        // pipe and left the phone silent after switching to another Android app or locking the
+        // screen. The link is process-wide and is retired when the guest system actually ends.
         link.stop();
         if (homeReady != null) homeReady.stop();
         if (macExternal != null) macExternal.stop();

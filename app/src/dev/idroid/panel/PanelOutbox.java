@@ -38,18 +38,27 @@ final class PanelOutbox {
         final byte[] payload;
         final ByteBuffer touch;
         Text text = Text.NONE;
+        /** Ringer version carried by this packet; 0 for ordinary input. Lets the writer
+         *  advance "delivered" only after the bytes are actually on the wire. */
+        final long seq;
 
         Event(boolean hasTime, long nanos, byte[] payload) {
+            this(hasTime, nanos, payload, 0);
+        }
+
+        Event(boolean hasTime, long nanos, byte[] payload, long seq) {
             this.hasTime = hasTime;
             this.nanos = nanos;
             this.payload = payload;
-            touch = null;
+            this.touch = null;
+            this.seq = seq;
         }
 
         Event() {
             hasTime = true;
             touch = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
             payload = touch.array();
+            seq = 0;
         }
     }
 
@@ -72,6 +81,11 @@ final class PanelOutbox {
 
     void enqueueInput(boolean hasTime, long nanos, byte[] payload) {
         inputQueue.addLast(new Event(hasTime, nanos, payload));
+    }
+
+    /** Enqueue an input packet tagged with a delivery version (used for ringer updates). */
+    void enqueueInput(boolean hasTime, long nanos, byte[] payload, long seq) {
+        inputQueue.addLast(new Event(hasTime, nanos, payload, seq));
     }
 
     // Keep all of a character (including its Option release) in one batch.
@@ -116,9 +130,20 @@ final class PanelOutbox {
      *
      * A timed motion sample needs 68 bytes. A Mac Unicode character can need 360.
      */
+    /** Drains a batch, ignoring ringer versions (kept for callers that do not track them). */
     int drainBatch(byte[] batch) {
+        return drainBatch(batch, new long[1]);
+    }
+
+    /**
+     * Drains one priority-ordered batch into `batch`. Returns the highest ringer version
+     * included in this batch in `maxRingerSeq[0]` (0 if none), so the caller advances its
+     * delivered marker only after the write succeeds.
+     */
+    int drainBatch(byte[] batch, long[] maxRingerSeq) {
         ArrayDeque<Event> q = hasInput() ? inputQueue : sensorQueue;
         int len = 0;
+        long maxSeq = 0;
         while (!q.isEmpty()) {
             Event next = q.peekFirst();
             if (len > 0 && next.text != Text.NONE) break;
@@ -129,6 +154,7 @@ final class PanelOutbox {
                 throw new IllegalArgumentException("batch buffer too small: " + batch.length + " < " + need);
             }
             q.pollFirst();
+            if (next.seq > maxSeq) maxSeq = next.seq;
             if (next.text != Text.NONE) textPending--;
             if (emitTime) {
                 time.putLong(4, next.nanos);
@@ -143,6 +169,7 @@ final class PanelOutbox {
             if (next.text != Text.NONE) break;
             if (next.touch != null && spareTouches.size() < MAX_SPARE_TOUCHES) spareTouches.addFirst(next);
         }
+        maxRingerSeq[0] = maxSeq;
         return len;
     }
 }

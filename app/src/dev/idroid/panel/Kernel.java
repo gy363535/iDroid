@@ -438,6 +438,9 @@ final class Kernel {
      * never takes the old one's last moments for the new one running.
      */
     static synchronized void switchTo(Context c, Device d) {
+        // A device switch ends this boot: retire the audio reader before the guest dies so no
+        // reader is left on the old device's socket. The next start obtains a fresh one.
+        AudioLink.stopLive();
         BackgroundService.stop();
         WifiLink.stop();
         ExitReport.finish();
@@ -651,6 +654,10 @@ final class Kernel {
             synchronized (Kernel.class) {
                 if (process != p) return;  // an old watcher must not stop a newer boot's listener
                 closeVideo();  // includes an unexpected exit, with no reboot marker
+                // The guest process is gone (halt, restart or crash) and this watcher owns it.
+                // Retire by boot identity: an exiting guest must not stop a reader already
+                // captured for the boot that replaces it.
+                AudioLink.stopLive(boot);
             }
             boolean restart;
             boolean unexpectedExit = false;
@@ -765,6 +772,9 @@ final class Kernel {
                         if (boot != generation || process != null) return;
                         ++generation;
                     }
+                    // A guest we reconnected to has exited with no onEnd/boot watcher; retire
+                    // its speaker reader here instead of retrying a dead socket forever.
+                    AudioLink.stopLive(boot);
                     WifiLink.stop();
                     return;
                 }
@@ -776,6 +786,9 @@ final class Kernel {
 
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
+        // Every process-owned termination path reaches here, including restart() from
+        // BackgroundService when the panel is swiped away with shut-down-on-remove enabled.
+        AudioLink.stopLive();
         BackgroundService.stop();
         WifiLink.stop();
         ExitReport.finish();

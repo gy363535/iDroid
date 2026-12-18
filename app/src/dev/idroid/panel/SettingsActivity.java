@@ -1626,6 +1626,23 @@ public final class SettingsActivity extends Activity {
                             : R.string.settings_audio_effects_off), on,
                     (button, checked) -> {
                         prefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
+                        // Apply to the track that is playing now, not only the next boot:
+                        // rebuild the live AudioTrack with the new routing. Follows the
+                        // background-listening switch so opting out restores original behavior.
+                        if (MainActivity.backgroundAudio(getApplicationContext()))
+                            AudioLink.reapplyEffects(getApplicationContext());
+                        button.post(this::render);
+                    });
+            // One entry for the whole background-listening experience: guest audio keeps
+            // playing through Android Home / screen lock, the phone's ring/silent switch keeps
+            // following the guest in the background, and audio-effect changes take effect now.
+            boolean bgAudio = prefs.getBoolean(MainActivity.BACKGROUND_AUDIO, true);
+            ui.switchRow(g, getString(R.string.settings_bg_audio),
+                    getString(bgAudio ? R.string.settings_bg_audio_on
+                            : R.string.settings_bg_audio_off), bgAudio,
+                    (button, checked) -> {
+                        prefs.edit().putBoolean(MainActivity.BACKGROUND_AUDIO, checked).apply();
+                        android.util.Log.i("iDroidSettings", "background listening set to " + checked);
                         button.post(this::render);
                     });
         }

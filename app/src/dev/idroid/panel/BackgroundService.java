@@ -9,6 +9,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -26,6 +28,13 @@ public final class BackgroundService extends Service {
     private static final int NOTIFICATION = 2;
 
     private static volatile BackgroundService running;
+
+    // Android's ring/silent switch is iOS's ring/silent toggle. Observe it for the whole
+    // guest session, from the service (application context): the panel Activity can be
+    // destroyed — e.g. swiped away from Recents with shut-down-on-removal off — while the
+    // guest keeps playing. An Activity-owned receiver stopped following it in that case.
+    private android.content.BroadcastReceiver ringerMode;
+    private boolean ringerRegistered;
 
     static void start(Context c) {
         try {
@@ -63,9 +72,48 @@ public final class BackgroundService extends Service {
                 .setContentIntent(open)
                 .setOngoing(true)
                 .build();
-        startForeground(NOTIFICATION, n);
+        // Declare the media-playback type while the guest may be streaming audio in the
+        // background, alongside specialUse (which keeps the guest process alive). On older
+        // Android the two-argument overload is the only one available.
+        if (Build.VERSION.SDK_INT >= 29)
+            startForeground(NOTIFICATION, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    | ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+        else
+            startForeground(NOTIFICATION, n);
+        startRingerWatch();
         // Not restarted by the system: a new process has no system running until a boot.
         return START_NOT_STICKY;
+    }
+
+    private void startRingerWatch() {
+        if (ringerRegistered) return;
+        final Context app = getApplicationContext();
+        if (!MainActivity.backgroundAudio(app)) return;  // opt-out: no background listening
+        ringerMode = new android.content.BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, android.content.Intent intent) {
+                boolean ring = ((android.media.AudioManager) c.getSystemService(
+                        Context.AUDIO_SERVICE)).getRingerMode()
+                        == android.media.AudioManager.RINGER_MODE_NORMAL;
+                // Remember for the connect handshake and deliver over a control-only
+                // socket: neither needs a panel Activity to be on screen.
+                android.util.Log.i("iDroidRinger", "service receiver: RINGER_MODE_CHANGED ring=" + ring
+                        + " (panel in background, guest audio alive)");
+                PanelLink.ringerChanged(app, ring);
+            }
+        };
+        android.content.IntentFilter filter =
+                new android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
+        if (Build.VERSION.SDK_INT >= 33)
+            registerReceiver(ringerMode, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(ringerMode, filter);
+        ringerRegistered = true;
+        // Seed the remembered position from the phone at session start. The guest's next
+        // connect handshake carries it even if Android's mode has not changed since.
+        boolean ring = ((android.media.AudioManager) app.getSystemService(Context.AUDIO_SERVICE))
+                .getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL;
+        PanelLink.rememberRinger(ring);
+        android.util.Log.i("iDroidRinger", "service watch registered, seeded ring=" + ring);
     }
 
     @Override
@@ -101,6 +149,12 @@ public final class BackgroundService extends Service {
 
     @Override
     public void onDestroy() {
+        // Paired with startRingerWatch: only unregister what this service registered.
+        if (ringerRegistered) {
+            unregisterReceiver(ringerMode);
+            ringerMode = null;
+            ringerRegistered = false;
+        }
         if (running == this) running = null;
         super.onDestroy();
     }
