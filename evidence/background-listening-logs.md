@@ -1,102 +1,86 @@
-# Background listening - real-device log evidence
+# Background audio playback - real-device evidence
 
-All logs below were captured in one device session with the exact APK built from this branch.
-Device: 25053RT47C / Android 16 / Snapdragon 8 Elite. iDroid uid 10587.
-APK SHA-256: 30946bb4d4ae2d0f4df1dd8b20d3999b4ef53d1d7fd31be5867afea8a224eff8
-Main baseline: d3be70f (identical code/native to 6ed308b).
-Screenshots are not used as evidence; the primary evidence is logcat and dumpsys.
+All logs and screenshots below were captured on one real device with the exact APK built from
+the PR branch (commit `63a66814`).
 
----
+- Device: 25053RT47C / Android 16 / Snapdragon 8 Elite
+- iDroid panel uid 10587, guest audio process pid 29318
+- Base: `main` @ `9aed50d1` (no merge conflicts, single commit, `Signed-off-by`)
 
-## evidence_clean_audio.txt
-
-```text
-===== CLEAN BUILD EVIDENCE: background audio (kernel-level PCM frames) =====
-APK idroid-clean3.apk | base main@d3be70f | Device 25053RT47C / Android16 / SD8Elite | uid 10587
-
---- switch to Android side (HOME), sample active-track Server FrmCnt every 3s ---
-[15:18:44] ANDROID sample#1 FrmCnt=0007497D
-[15:18:48] ANDROID sample#2 FrmCnt=0009A419
-[15:18:51] ANDROID sample#3 FrmCnt=000BF9B9
-[15:18:54] ANDROID sample#4 FrmCnt=000E4AF4
-[15:18:57] ANDROID sample#5 FrmCnt=001099F6
-[15:19:00] ANDROID sample#6 FrmCnt=0012F03B
-
-FrmCnt(decimal): [477565, 631833, 784825, 936692, 1087990, 1241147]
-DELTA PCM frames over ~15s on Android side: 763582 (15.91s @48kHz)
-```
+This change implements **one thing only**: guest audio keeps playing after the panel Activity
+stops (Android Home / screen lock).
 
 ---
 
-## evidence_final_ringer.txt
+## 1. Guest music keeps playing in the background (Kugou)
+
+A Kugou track played in the guest. The kernel-level PCM frame counter (`Server FrmCnt`) of the
+active AudioTrack was sampled before Home / after Home / after returning.
 
 ```text
-===== FINAL EVIDENCE: background ring/silent sync (logcat only) =====
-APK idroid-clean3.apk | SHA256 30946bb4d4ae2d0f4df1dd8b20d3999b4ef53d1d7fd31be5867afea8a224eff8
-Device 25053RT47C / Android 16 / iDroid uid 10587 | base main@d3be70f
-mode_ringer: 2=NORMAL, 1=VIBRATE, 0=SILENT
-[15:04:29] logcat cleared; mode_ringer before = 2
-
-[15:04:31] HOME pressed: Android launcher foreground, guest in background
-[15:04:34] step 1: tapped real QS silent tile; mode_ringer 2 -> 1
-[15:04:39] step 2: tapped real QS silent tile; mode_ringer 1 -> 2
-
---- logcat: system mode change -> iDroid service -> guest control frame ---
-12-18 15:04:37.040  3128  5426 D AS.AudioService: setRingerModeInternal: 1 by com.android.systemui
-12-18 15:04:37.136  3128  3307 W BroadcastQueue: Greezer Denial: sending Intent { act=android.media.RINGER_MODE_CHANGED flg=0x34000010 xflg=0x4 (has extras) }, action: android.media.RINGER_MODE_CHANGED from android (uid=1000) due to receiver ProcessRecord{b64612c 12853:me.ele/u0a391} (uid 10391) need cached broadcast
-12-18 15:04:37.139  6858  6858 I iDroidRinger: service receiver: RINGER_MODE_CHANGED ring=false (panel in background, guest audio alive)
-12-18 15:04:37.140  6858 29286 I iDroidRinger: control frame delivered: ring=false seq=233404 (NO_PICTURES + Ringer key, no display stream)
-12-18 15:04:37.147  4948  4948 D VolumePanelViewController_true: onReceive: android.media.INTERNAL_RINGER_MODE_CHANGED_ACTION, time= 0
-12-18 15:04:37.147  4948  4948 D VolumePanelViewController_false: onReceive: android.media.INTERNAL_RINGER_MODE_CHANGED_ACTION, time= 0
-12-18 15:04:41.355  3128  5203 D AS.AudioService: setRingerModeInternal: 2 by com.android.systemui
-12-18 15:04:41.464  3128  3307 W BroadcastQueue: Greezer Denial: sending Intent { act=android.media.RINGER_MODE_CHANGED flg=0x34000010 xflg=0x4 (has extras) }, action: android.media.RINGER_MODE_CHANGED from android (uid=1000) due to receiver ProcessRecord{b64612c 12853:me.ele/u0a391} (uid 10391) need cached broadcast
-12-18 15:04:41.466  6858  6858 I iDroidRinger: service receiver: RINGER_MODE_CHANGED ring=true (panel in background, guest audio alive)
-12-18 15:04:41.468  6858 29286 I iDroidRinger: control frame delivered: ring=true seq=233409 (NO_PICTURES + Ringer key, no display stream)
-12-18 15:04:41.478  4948  4948 D VolumePanelViewController_true: onReceive: android.media.INTERNAL_RINGER_MODE_CHANGED_ACTION, time= 1
-12-18 15:04:41.478  4948  4948 D VolumePanelViewController_false: onReceive: android.media.INTERNAL_RINGER_MODE_CHANGED_ACTION, time= 0
-
-matching log lines: 12
-[15:04:40] mode_ringer final = 2
+[09:41:37] FOREGROUND  Server FrmCnt = 000E928B  (955,019 frames)   state A (active)
+[09:41:51] ANDROID HOME, 14 s later
+           BACKGROUND   Server FrmCnt = 0018E83B  (1,632,315 frames) state A (active)
+           DELTA = +677,296 frames ~= 14.1 s @ 48 kHz
+[09:42:xx] BACK IN GUEST
+           RESUMED      Server FrmCnt = 004A9659  (4,888,153 frames) state A (active)
 ```
+
+The frame counter grew continuously across Home / background / return with the track still
+active (`A`). Playback position and lyrics continued seamlessly on return - no restart, no gap.
+
+| Foreground | Android Home (background) | Back in guest |
+|:---:|:---:|:---:|
+| ![foreground](screenshots/05-kugou-playing-foreground.png) | ![background](screenshots/06-kugou-android-home-background.png) | ![resumed](screenshots/07-kugou-resumed-guest.png) |
 
 ---
 
-## evidence_final_effects.txt
+## 2. Guest alarm keeps ringing in the background
+
+The guest clock alarm set for 09:45 was ringing. Android Home was pressed while it rang.
+
+Before Home (foreground): the guest alarm banner is up and the iDroid audio track is active.
+
+![alarm ringing in foreground](screenshots/01-alarm-ringing-foreground.png)
+
+After Home: the foreground Activity is the MIUI Launcher (`com.miui.home/.launcher.Launcher`),
+i.e. the panel is fully in the background. The iDroid audio track is still `state:started`.
 
 ```text
-===== FINAL EVIDENCE: system effects apply to the current track (logcat only) =====
-APK idroid-clean3.apk | SHA256 30946bb4d4ae2d0f4df1dd8b20d3999b4ef53d1d7fd31be5867afea8a224eff8
-Device 25053RT47C / Android 16 / iDroid uid 10587 | base main@d3be70f
-[15:18:32] logcat cleared; Kugou is playing in the guest; settings show 系统音效=ON, 后台听歌=ON
+topResumedActivity = ActivityRecord{... u0 com.miui.home/.launcher.Launcher ...}
 
-[15:18:34] step 1: tapped 系统音效 -> OFF; waiting for reader rebuild
-[15:18:36] step 2: tapped 系统音效 -> ON; waiting for reader rebuild
-
---- logcat: AudioLink reapplyEffects chain ---
-12-18 15:18:36.592  6858  6858 I iDroidAudio: reapplyEffects: stopping reader for boot=1 path=/data/user/0/dev.idroid.panel/files/audio.sock
-12-18 15:18:36.593  6858  6858 I iDroidAudio: reapplyEffects: new reader started for boot=1 systemEffects=false
-12-18 15:18:38.858  6858  6858 I iDroidAudio: reapplyEffects: stopping reader for boot=1 path=/data/user/0/dev.idroid.panel/files/audio.sock
-12-18 15:18:38.859  6858  6858 I iDroidAudio: reapplyEffects: new reader started for boot=1 systemEffects=true
-
-matching log lines: 4
---- audio_flinger: guest PCM track still active after the switches ---
-2341    yes    6858/  10587   19233    2593 A  0x000 00000001 00000003  48240  3   1  2  -9.8     0     0     0         -9.8      false 0001ABB5  10604    4827 A         0        0      false        false  252.54 t
+$ dumpsys audio | grep -i "u/pid:10587"
+  AudioPlaybackConfiguration piid:38559 deviceIds:[3] type:android.media.AudioTrack
+  u/pid:10587/29318 state:started
+  attr: usage=USAGE_MEDIA content=CONTENT_TYPE_MUSIC sessionId:51489
 ```
+
+![alarm ringing with Android Launcher in foreground](screenshots/02-alarm-ringing-android-home.png)
+
+Full `dumpsys audio` capture: [logs/alarm-background-dumpsys-audio.txt](logs/alarm-background-dumpsys-audio.txt)
+
+Back in the guest: the same audio track `piid:38559` is still `state:started`, the alarm banner
+is still up and ringing. The track was **not** released or recreated while in the background.
+
+![alarm still ringing back in guest](screenshots/03-alarm-still-ringing-back-in-guest.png)
+
+Tapping the alarm's dismiss button: the track immediately goes `state:stopped`, proving the
+background playback stays fully controllable (not a stuck runaway stream).
+
+```text
+$ dumpsys audio | grep -i "u/pid:10587"
+  AudioPlaybackConfiguration piid:38559 ... state:stopped ...
+```
+
+![alarm dismissed, track stopped](screenshots/04-alarm-dismissed-track-stopped.png)
 
 ---
 
-## evidence_final_switch.txt
+## 3. Guest features unaffected
 
-```text
-===== FINAL EVIDENCE: one Background listening switch (logcat only) =====
-APK idroid-clean3.apk | SHA256 30946bb4d4ae2d0f4df1dd8b20d3999b4ef53d1d7fd31be5867afea8a224eff8
-Settings page (硬件与权限) shows one 后台听歌 switch whose description names all three capabilities
-[15:19:32] logcat cleared
+After the background/foreground transitions, the guest UI and its apps render and respond
+normally. No crash / ANR was observed during the whole test.
 
-[15:19:34] tapped 后台听歌 -> OFF
-[15:19:36] tapped 后台听歌 -> ON
-
---- logcat: switch writes ---
-12-18 15:19:37.023  6858  6858 I iDroidSettings: background listening set to false
-12-18 15:19:38.688  6858  6858 I iDroidSettings: background listening set to true
-```
+| Guest home screen | Clock app - Stopwatch tab |
+|:---:|:---:|
+| ![guest home](screenshots/08-guest-home-intact.png) | ![stopwatch](screenshots/09-guest-stopwatch-tab.png) |
