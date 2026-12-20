@@ -1,0 +1,4 @@
+--------- beginning of main
+12-20 10:18:03.945 I/iDroidAudio(26997): audio focus change=-2 gain=0.0
+12-20 10:18:21.859 I/iDroidAudio(26997): audio focus request=0 granted=false
+12-20 10:18:22.125 I/iDroidAudio(26997): audio focus change=1 gain=1.0
