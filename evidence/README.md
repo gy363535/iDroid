@@ -50,17 +50,23 @@ the guest kept running (socket kept draining), so no restart, no stall, no lost 
 
 ![call ended, guest resumed](screenshots/04-call-ended-guest-resumed.png)
 
-### 3. Permanent loss recovers within the same link (review case 2)
+### 3. Permanent loss: stay muted, do not steal focus back, then recover on a new burst (review case 2)
 
 An Android-side music app (`com.luna.music`) takes focus with `AUDIOFOCUS_GAIN`,
-which is a permanent loss to the guest. On the old version `AUDIOFOCUS_LOSS` set gain
-to 0 but left ownership true, so every later sound stayed muted until the link was
-recreated. Here ownership is cleared on permanent loss and the next burst re-requests:
+a permanent loss to the guest. The guest must stay muted **without re-requesting
+focus during this burst** — otherwise it would steal focus straight back from the
+app that just took it. `dumpsys audio` confirms the competitor kept focus throughout.
 
 ```
-audio focus change=-1 gain=0.0 granted=false   <- permanent loss, ownership dropped
-audio focus request=1 granted=true gain=1.0    <- next burst re-requested and recovered
+12-20 10:51:09.218 I/iDroidAudio(1388): audio focus change=-1 gain=0.0 granted=false   <- permanent loss, muted, no re-request
+                                        (15 s: no request= line, competitor holds focus)
+12-20 10:51:24.295 I/iDroidAudio(1388): audio focus request=1 granted=true pending=false gain=1.0  <- competitor stopped, new burst re-requested
 ```
+
+`focusLostForBurst` blocks retries for the rest of the current burst; the
+`!trackActive` path clears it and re-requests only when fresh playback begins.
+On the previous revision a retry fired on the very next cycle and could interrupt
+the competing player.
 
 ### 4. Navigation ducking (review case 3)
 
@@ -73,7 +79,16 @@ audio focus request=1 granted=true gain=1.0    <- next burst re-requested and re
 then returns to full level. Gain is applied per-track via `setVolume`, never by
 touching `STREAM_MUSIC` (which `VolumeLink` keeps in sync with the guest).
 
-### 5. Background playback still works with focus management
+### 5. Delayed request is cancelled when the sound ends
+
+A short guest sound during a locked call can get `AUDIOFOCUS_REQUEST_DELAYED` and
+finish before the call ends. A pending (not yet granted) request is now tracked
+separately and abandoned on drain/disconnect/shutdown, and a late GAIN for playback
+that has already ended is released. So an idle, silent guest never ends up holding
+media focus and blocking another player. (State handling; no focus stack is left
+behind after the burst — see `trackWantsFocus` / `focusPending` in the code.)
+
+### 6. Background playback still works with focus management
 
 Verified on a merged build (this focus change combined with the background-listening
 change) to confirm coexistence. Guest music playing, press Android HOME, wait 12 s:
@@ -90,7 +105,9 @@ process-wide, so background playback is unaffected by adding focus management.
 ## Raw logs
 
 - [phone-call-focus.log](logs/phone-call-focus.log) — call / delayed / restore
-- [android-music-focus-switch.log](logs/android-music-focus-switch.log) — permanent loss / re-request
+- [permanent-loss-no-reclaim.log](logs/permanent-loss-no-reclaim.log) — permanent loss stays muted, no focus steal, recovery on new burst
+- [focus-stack-competitor.txt](logs/focus-stack-competitor.txt) — competitor holds focus while guest is muted
+- [android-music-focus-switch.log](logs/android-music-focus-switch.log) — music app focus switch
 - [background-playback-dumpsys-audio.txt](logs/background-playback-dumpsys-audio.txt) — background focus stack
 
 ## Boundary (honest note)
