@@ -11,7 +11,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
 
 /**
@@ -37,14 +39,9 @@ public final class BackgroundService extends Service {
     private android.content.BroadcastReceiver ringerMode;
     private int ownedGeneration = -1;
     private Device ownedDevice;
-    // Kernel.boot can hold its lock while waiting for guest files. Never wait for that lock on
-    // Android's main thread after startForeground(); serialize validation/link startup here.
-    private final java.util.concurrent.ExecutorService guestStartQueue =
-            java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
-                Thread thread = new Thread(runnable, "background-guest-start");
-                thread.setDaemon(true);
-                return thread;
-            });
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final BackgroundStartState startState = new BackgroundStartState();
+    private volatile boolean destroyed;
 
     static void start(Context c) {
         start(c, Device.current(c), Kernel.generation());
@@ -61,10 +58,34 @@ public final class BackgroundService extends Service {
         }
     }
 
+    /** Serialize an external settings change with in-flight service start reconciliation. */
+    static void applyMasterSwitch(Context context, boolean enabled) {
+        final Context app = context.getApplicationContext();
+        if (enabled) {
+            start(app);
+            return;
+        }
+        BackgroundMediaQueue.execute(() -> retireBackgroundMedia(app));
+    }
+
+    /** Stop background-only media channels while preserving a visible panel's foreground audio. */
+    static void retireBackgroundMedia(Context app) {
+        synchronized (AudioLink.class) {
+            PlaybackController.stopLive();
+            NowPlayingLink.stopLive();
+            if (AudioLink.hasStartedPanel()) {
+                AudioLink.effectsChanged();
+            } else {
+                AudioLink.stopLive();
+            }
+        }
+        MediaWidgetProvider.refresh(app);
+    }
+
     /** The system has ended: the notification goes, and the process is no longer held. */
     static void stop() {
         BackgroundService s = running;
-        if (s != null) s.stopSelf();
+        if (s != null) s.mainHandler.post(s::stopSelf);
     }
 
     static boolean isRunning() {
@@ -122,51 +143,85 @@ public final class BackgroundService extends Service {
             catch (IllegalArgumentException ignored) { }
         }
 
-        final Device expectedDevice = currentDevice;
+        startState.noteStart(startId, requestedGeneration, requestedName);
         final Device targetDevice = requestedDevice;
+        final String targetDeviceName = requestedName;
         final int targetGeneration = requestedGeneration;
-        guestStartQueue.execute(() ->
-                validateAndStart(targetDevice, expectedDevice, targetGeneration, startId));
+        BackgroundMediaQueue.execute(() ->
+                validateAndStart(targetDevice, targetDeviceName, currentDevice,
+                        targetGeneration, startId));
         // Not restarted by the system: a new process has no system running until a boot.
         return START_NOT_STICKY;
     }
 
-    private void validateAndStart(Device requestedDevice, Device currentDevice,
-                                  int requestedGeneration, int startId) {
-        // startForegroundService is asynchronous. A guest switch/exit can finish before this
-        // command is processed. Validate under the same Kernel lock used by switchTo() so a
-        // stale request never reconnects sockets for a dead or replaced generation. This runs
-        // off the main thread because boot/file preparation can hold Kernel.class for seconds.
+    private void validateAndStart(Device requestedDevice, String requestedDeviceName,
+                                  Device currentDevice, int requestedGeneration, int startId) {
+        if (destroyed) return;
+        boolean valid;
         synchronized (Kernel.class) {
-            boolean valid = requestedDevice != null
+            if (destroyed) return;
+            // startForegroundService is asynchronous. A guest switch/exit can finish before this
+            // command is processed. Validate under the same Kernel lock used by switchTo() so a
+            // stale request never reconnects sockets for a dead or replaced generation. This runs
+            // off the main thread because boot/file preparation can hold Kernel.class for seconds.
+            valid = requestedDevice != null
                     && requestedDevice == currentDevice
                     && requestedGeneration >= 0
                     && requestedGeneration == Kernel.generation()
                     && Kernel.guestAlive();
-            if (!valid) {
-                if (running == this) running = null;
-                stopForeground(STOP_FOREGROUND_REMOVE);
-                stopSelfResult(startId);
-                return;
-            }
-            ownedGeneration = requestedGeneration;
-            ownedDevice = requestedDevice;
-            if (OneTouchAudio.backgroundEnabled(this)) {
-                // The boot worker can lose its Activity generation when HOME is pressed before
-                // RUNNING. The service follows the guest, so it owns background media channels
-                // once boot succeeds; starts are idempotent with the foreground path.
-                if (currentDevice != Device.WATCH) {
-                    AudioLink reader = AudioLink.obtain(this, AudioLink.socketPath(this));
-                    reader.start(this, AudioLink.socketPath(this));
-                    AudioLink.effectsChanged();
-                }
-                if (currentDevice.ios()) {
-                    RingerLink.start(this);
-                    PlaybackController.start(this);
-                    NowPlayingLink.start(this);
-                }
+            if (valid) {
+                ownedGeneration = requestedGeneration;
+                ownedDevice = requestedDevice;
             }
         }
+
+        if (!valid) {
+            // stopForeground/stopSelfResult must run on the main thread. A newer start command may
+            // already have placed this shared service back into foreground state; only the exact
+            // newest command that Android agrees to stop may remove that state.
+            mainHandler.post(() -> finishStaleStart(startId, requestedGeneration, requestedDeviceName));
+            return;
+        }
+
+        final Context app = getApplicationContext();
+        if (!currentDevice.ios() || !OneTouchAudio.backgroundEnabled(app)) {
+            // Mac/watch and master-off commands must not retain background media channels. A
+            // visible phone/tablet panel still owns its foreground reader and is preserved by
+            // retireBackgroundMedia() through AudioLink.hasStartedPanel().
+            retireBackgroundMedia(app);
+            return;
+        }
+
+        synchronized (Kernel.class) {
+            if (destroyed || requestedGeneration != Kernel.generation() || !Kernel.guestAlive()) {
+                mainHandler.post(() -> finishStaleStart(startId, requestedGeneration, requestedDeviceName));
+                return;
+            }
+            // The disable command is serialized on BackgroundMediaQueue. Re-read the preference
+            // after the guest lock and generation recheck so a switch racing boot cannot leave
+            // newly created channels enabled after the queued disable reconciliation.
+            if (!OneTouchAudio.backgroundEnabled(app)) {
+                retireBackgroundMedia(app);
+                return;
+            }
+            // The boot worker can lose its Activity generation when HOME is pressed before
+            // RUNNING. The service follows the guest, so it owns background media channels
+            // once boot succeeds; starts are idempotent with the foreground path.
+            AudioLink reader = AudioLink.obtain(app, AudioLink.socketPath(app));
+            reader.start(app, AudioLink.socketPath(app));
+            AudioLink.effectsChanged();
+            RingerLink.start(app);
+            PlaybackController.start(app);
+            NowPlayingLink.start(app);
+        }
+    }
+
+    private void finishStaleStart(int startId, int generation, String deviceName) {
+        if (destroyed || !startState.isLatest(startId, generation, deviceName)) return;
+        boolean stopped = stopSelfResult(startId);
+        if (!BackgroundStartState.mayRemoveForeground(true, stopped)) return;
+        if (running == this) running = null;
+        stopForeground(STOP_FOREGROUND_REMOVE);
     }
 
     private void startRingerWatch() {
@@ -225,6 +280,8 @@ public final class BackgroundService extends Service {
 
     @Override
     public void onDestroy() {
+        destroyed = true;
+        mainHandler.removeCallbacksAndMessages(null);
         if (ringerMode != null) {
             try { unregisterReceiver(ringerMode); }
             catch (IllegalArgumentException ignored) { }
@@ -239,7 +296,6 @@ public final class BackgroundService extends Service {
             AudioLink.stopLive();
             RingerLink.stopLive();
         }
-        guestStartQueue.shutdown();
         if (running == this) running = null;
         super.onDestroy();
     }

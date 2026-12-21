@@ -1233,17 +1233,24 @@ public final class MainActivity extends Activity {
                 if (link == startLink) {
                     if (Device.current(app).ios()) {
                         RingerLink.start(app);
-                        if (backgroundAudio) {
-                            NowPlayingLink.start(app);
-                            PlaybackController.start(app);
-                        } else {
-                            NowPlayingLink.stopLive();
-                            PlaybackController.stopLive();
-                        }
+                        // Serialize session creation with the settings switch and service start
+                        // queue; recheck both the user preference and guest generation when the
+                        // queued boot task actually runs.
+                        BackgroundMediaQueue.execute(() -> {
+                            synchronized (Kernel.class) {
+                                boolean stillCurrent = bootedGeneration == Kernel.generation()
+                                        && Kernel.guestAlive();
+                                if (!stillCurrent || !OneTouchAudio.backgroundEnabled(app)) {
+                                    BackgroundService.retireBackgroundMedia(app);
+                                    return;
+                                }
+                                NowPlayingLink.start(app);
+                                PlaybackController.start(app);
+                            }
+                        });
                     } else {
                         RingerLink.stopLive();
-                        NowPlayingLink.stopLive();
-                        PlaybackController.stopLive();
+                        BackgroundMediaQueue.execute(() -> BackgroundService.retireBackgroundMedia(app));
                     }
                 }
             }

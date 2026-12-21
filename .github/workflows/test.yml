@@ -233,6 +233,7 @@ jobs:
             app/src/dev/idroid/panel/PhantomGuide.java tests/android/PhantomGuideTest.java \
             app/src/dev/idroid/panel/NowPlayingFrame.java tests/host/NowPlayingFrameTest.java \
             app/src/dev/idroid/panel/NowPlayingConnectionState.java tests/host/NowPlayingConnectionStateTest.java \
+            app/src/dev/idroid/panel/BackgroundStartState.java tests/host/BackgroundStartStateTest.java \
             app/src/dev/idroid/panel/PlaybackCommands.java tests/host/PlaybackCommandsTest.java
           for cls in SileoBootstrapTest PhoneDisplayTest PosterCacheTest IconCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      ExternalTrackpadTest AvcProtocolTest BluetoothDiscoveryTest BluetoothAttributesTest \
@@ -244,7 +245,7 @@ jobs:
                      CameraSelectionTest \
                      BootStatsTest GpuCacheKeyTest LocalSocketInputTest BootWaitTest CameraYuvTest ExitSummaryTest HapticDetectorTest NetworkReportTest \
                      UpdateSiteTest UpdateFeedTest NetworkSummaryTest ThermalSnapshotTest MacKeyMapCharTest PhantomGuideTest \
-                     NowPlayingFrameTest NowPlayingConnectionStateTest PlaybackCommandsTest; do
+                     NowPlayingFrameTest NowPlayingConnectionStateTest BackgroundStartStateTest PlaybackCommandsTest; do
             java -cp build/host/java-classes "dev.idroid.panel.$cls"
           done
           ANDROID_JAR="$(ls "$ANDROID_HOME"/platforms/android-*/android.jar | sort -V | tail -1)"

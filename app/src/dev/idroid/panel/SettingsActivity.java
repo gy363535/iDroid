@@ -1704,30 +1704,10 @@ public final class SettingsActivity extends Activity {
                         // The single master switch also owns the mixer/effect path. Writing the
                         // legacy key keeps AudioLink's existing preference read path compatible.
                         panelPrefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
-                        if (checked) {
-                            android.content.Context app = getApplicationContext();
-                            BackgroundService.start(app);
-                            if (BackgroundService.isRunning()) {
-                                AudioLink reader = AudioLink.obtain(app, AudioLink.socketPath(app));
-                                reader.start(app, AudioLink.socketPath(app));
-                                AudioLink.effectsChanged();
-                                RingerLink.start(app);
-                                NowPlayingLink.start(app);
-                                PlaybackController.start(app);
-                            }
-                        } else {
-                            NowPlayingLink.stopLive();
-                            PlaybackController.stopLive();
-                            // Settings runs in its own task. In split screen or PiP the panel
-                            // Activity can still be started and visible while this page is on
-                            // top. Keep the shared foreground reader and rebuild it with the
-                            // low-latency path; retire it only when no panel owns playback.
-                            if (AudioLink.hasStartedPanel()) {
-                                AudioLink.effectsChanged();
-                            } else {
-                                AudioLink.stopLive();
-                            }
-                        }
+                        // Service start validation and disable cleanup share one serial lifecycle
+                        // queue. Do not start links here based on isRunning(): a late service
+                        // command or guest generation change could otherwise race the switch.
+                        BackgroundService.applyMasterSwitch(getApplicationContext(), checked);
                         MediaWidgetProvider.refresh(this);
                         button.post(this::render);
                     });
