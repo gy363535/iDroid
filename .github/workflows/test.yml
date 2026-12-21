@@ -234,6 +234,7 @@ jobs:
             app/src/dev/idroid/panel/NowPlayingFrame.java tests/host/NowPlayingFrameTest.java \
             app/src/dev/idroid/panel/NowPlayingConnectionState.java tests/host/NowPlayingConnectionStateTest.java \
             app/src/dev/idroid/panel/BackgroundStartState.java tests/host/BackgroundStartStateTest.java \
+            app/src/dev/idroid/panel/BackgroundPlaybackPolicy.java \
             app/src/dev/idroid/panel/PlaybackCommands.java tests/host/PlaybackCommandsTest.java
           for cls in SileoBootstrapTest PhoneDisplayTest PosterCacheTest IconCacheTest MacDesktopTest ScrollPacingTest MacKeyMapTest \
                      ExternalTrackpadTest AvcProtocolTest BluetoothDiscoveryTest BluetoothAttributesTest \

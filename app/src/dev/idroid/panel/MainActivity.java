@@ -1194,7 +1194,7 @@ public final class MainActivity extends Activity {
                 if (state != Kernel.State.RUNNING) {
                     AudioLink.stopLive();
                     RingerLink.stopLive();
-                    BackgroundService.stop();
+                    BackgroundService.stop(Kernel.generation());
                     boolean gpu = state == Kernel.State.FAILED && Kernel.gpuRequired();
                     runOnUiThread(() -> showBootFailure(startLink, state, gpu));
                     return;
@@ -1205,7 +1205,8 @@ public final class MainActivity extends Activity {
                 // Publish the reader only after boot succeeded, under the same lock that
                 // switchTo/guestEnded use. A stale reader stopped by an old guest can no
                 // longer be handed to this one, and a guest ending waits for this block.
-                boolean backgroundAudio = OneTouchAudio.backgroundEnabled(app);
+                boolean backgroundAudio =
+                        OneTouchAudio.retainAudioInBackground(app, bootedDevice);
                 boolean foregroundAudioCurrent;
                 synchronized (AudioLink.class) {
                     foregroundAudioCurrent = audioStartAllowed
@@ -1240,7 +1241,8 @@ public final class MainActivity extends Activity {
                             synchronized (Kernel.class) {
                                 boolean stillCurrent = bootedGeneration == Kernel.generation()
                                         && Kernel.guestAlive();
-                                if (!stillCurrent || !OneTouchAudio.backgroundEnabled(app)) {
+                                if (!stillCurrent
+                                        || !OneTouchAudio.retainAudioInBackground(app, bootedDevice)) {
                                     BackgroundService.retireBackgroundMedia(app);
                                     return;
                                 }
@@ -1378,7 +1380,7 @@ public final class MainActivity extends Activity {
                 if (boot != Kernel.generation()) return;
                 if (!Kernel.ended()) continue;
                 Kernel.report(boot, () -> {  // this boot's system is gone
-                    BackgroundService.stop();
+                    BackgroundService.stop(boot);
                     WifiLink.stop();
                 });
                 if (owner.get() == null) return;
@@ -1567,7 +1569,7 @@ public final class MainActivity extends Activity {
             inputFocus(false);
         }
         if (volume != null) volume.stop();
-        boolean retainAudioInBackground = OneTouchAudio.backgroundEnabled(this);
+        boolean retainAudioInBackground = OneTouchAudio.retainAudioInBackground(this);
         synchronized (AudioLink.class) {
             audioStartAllowed = false;
             AudioLink.panelStopped(this);

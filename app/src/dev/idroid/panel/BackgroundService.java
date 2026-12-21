@@ -84,8 +84,21 @@ public final class BackgroundService extends Service {
 
     /** The system has ended: the notification goes, and the process is no longer held. */
     static void stop() {
+        stop(Kernel.generation());
+    }
+
+    /** Stop only the start command owned by the specified guest generation. */
+    static void stop(int generation) {
         BackgroundService s = running;
-        if (s != null) s.mainHandler.post(s::stopSelf);
+        if (s == null) return;
+        String deviceName;
+        try {
+            deviceName = Device.current(s).name();
+        } catch (RuntimeException ignored) {
+            deviceName = "";
+        }
+        BackgroundStartState.StopToken token = s.startState.captureStop(generation, deviceName);
+        s.mainHandler.post(() -> s.processStop(token));
     }
 
     static boolean isRunning() {
@@ -224,6 +237,21 @@ public final class BackgroundService extends Service {
         stopForeground(STOP_FOREGROUND_REMOVE);
     }
 
+    private void processStop(BackgroundStartState.StopToken token) {
+        if (destroyed || running != this || !startState.matchesLatest(token)) return;
+        synchronized (Kernel.class) {
+            // A new guest can have requested service start before this old stop callback runs.
+            // Generation and guest-alive checks prevent the terminal callback from removing
+            // the replacement guest's foreground state even if its start id has just changed.
+            if (destroyed || token.generation != Kernel.generation() || Kernel.guestAlive()) return;
+        }
+        if (!startState.matchesLatest(token)) return;
+        boolean stopped = stopSelfResult(token.startId);
+        if (!BackgroundStartState.mayRemoveForeground(true, stopped)) return;
+        if (running == this) running = null;
+        stopForeground(STOP_FOREGROUND_REMOVE);
+    }
+
     private void startRingerWatch() {
         if (ringerMode != null) return;
         ringerMode = new android.content.BroadcastReceiver() {
@@ -287,15 +315,20 @@ public final class BackgroundService extends Service {
             catch (IllegalArgumentException ignored) { }
             ringerMode = null;
         }
-        PlaybackController.stopLive();
-        NowPlayingLink.stopLive();
-        // Kernel's terminal/switch paths normally retire these first. If this service owned
-        // the current generation (or no replacement guest is alive), make destruction a final
-        // cleanup too; never tear down links belonging to a newer generation.
-        if (ownedGeneration == Kernel.generation() || !Kernel.guestAlive()) {
+        final int destroyedGeneration = ownedGeneration;
+        // Serialize destruction with queued boot/settings reconciliation. Otherwise a start
+        // task that already passed its destroyed check could recreate a link after immediate
+        // onDestroy cleanup.
+        BackgroundMediaQueue.execute(() -> {
+            if (destroyedGeneration != Kernel.generation() && Kernel.guestAlive()) return;
+            PlaybackController.stopLive();
+            NowPlayingLink.stopLive();
+            // Kernel's terminal/switch paths normally retire these first. If this service owned
+            // the current generation (or no replacement guest is alive), make destruction a final
+            // cleanup too; never tear down links belonging to a newer generation.
             AudioLink.stopLive();
             RingerLink.stopLive();
-        }
+        });
         if (running == this) running = null;
         super.onDestroy();
     }

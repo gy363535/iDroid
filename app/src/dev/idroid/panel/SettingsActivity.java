@@ -1115,9 +1115,13 @@ public final class SettingsActivity extends Activity {
                         R.drawable.ic_ui_home_hardware, blue);
             }
             if (ios) {
+                indexSetting(R.string.settings_audio_effects,
+                        "audio effects sound equalizer mixer dolby atmos 系统音效 声音 均衡器 "
+                                + "混音 杜比 全景声",
+                        Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
                 indexSetting(R.string.settings_background_audio,
-                        "audio effects sound equalizer background listen playback media "
-                                + "dolby atmos 音效 声音 均衡器 后台 听歌 播放 播控 杜比 全景声",
+                        "background listen playback media controls widget now playing "
+                                + "后台 听歌 播放 播控 桌面 组件 锁屏",
                         Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
                 if (OneTouchAudio.backgroundEnabled(this)) {
                     indexSetting(R.string.settings_media_widget,
@@ -1691,19 +1695,25 @@ public final class SettingsActivity extends Activity {
             g = group(null);
             android.content.SharedPreferences panelPrefs =
                     getSharedPreferences(OneTouchAudio.PREFS, MODE_PRIVATE);
-            boolean oneTouchOn = OneTouchAudio.backgroundEnabled(this);
-            boolean legacyForegroundEffects = !oneTouchOn
-                    && panelPrefs.getBoolean(MainActivity.AUDIO_EFFECTS, false);
-            int backgroundDetail = oneTouchOn ? R.string.settings_background_audio_on
-                    : legacyForegroundEffects ? R.string.settings_background_audio_legacy
-                    : R.string.settings_background_audio_off;
+
+            boolean audioEffectsOn = panelPrefs.getBoolean(MainActivity.AUDIO_EFFECTS, false);
+            ui.switchRow(g, getString(R.string.settings_audio_effects),
+                    getString(audioEffectsOn ? R.string.settings_audio_effects_on
+                            : R.string.settings_audio_effects_off), audioEffectsOn,
+                    (button, checked) -> {
+                        panelPrefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
+                        // Rebuild the live reader's mixer route immediately when a panel exists.
+                        // AudioLink.effectsChanged() is a no-op before a reader is started.
+                        AudioLink.effectsChanged();
+                        button.post(this::render);
+                    });
+
+            boolean backgroundOn = OneTouchAudio.backgroundEnabled(this);
             ui.switchRow(g, getString(R.string.settings_background_audio),
-                    getString(backgroundDetail), oneTouchOn,
+                    getString(backgroundOn ? R.string.settings_background_audio_on
+                            : R.string.settings_background_audio_off), backgroundOn,
                     (button, checked) -> {
                         OneTouchAudio.setBackgroundEnabled(this, checked);
-                        // The single master switch also owns the mixer/effect path. Writing the
-                        // legacy key keeps AudioLink's existing preference read path compatible.
-                        panelPrefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
                         // Service start validation and disable cleanup share one serial lifecycle
                         // queue. Do not start links here based on isRunning(): a late service
                         // command or guest generation change could otherwise race the switch.
@@ -1711,7 +1721,7 @@ public final class SettingsActivity extends Activity {
                         MediaWidgetProvider.refresh(this);
                         button.post(this::render);
                     });
-            if (oneTouchOn) {
+            if (backgroundOn) {
                 row(g, getString(R.string.settings_media_widget),
                         getString(R.string.settings_media_widget_detail),
                         v -> requestMediaWidgetPin());

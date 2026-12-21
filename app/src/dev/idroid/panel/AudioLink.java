@@ -310,11 +310,9 @@ final class AudioLink {
     private boolean systemAudioEffects() {
         if (app == null || !Device.current(app).ios()) return false;
         android.content.SharedPreferences p = app.getSharedPreferences("panel", 0);
-        // The new master switch owns background playback. An untouched legacy install may
-        // still have only the old foreground mixer preference; preserve that path until the
-        // user explicitly changes the master switch.
-        return OneTouchAudio.backgroundEnabled(app)
-                || p.getBoolean(MainActivity.AUDIO_EFFECTS, false);
+        // System effects remain an independent foreground mixer choice. Background retention
+        // must not force the normal-mixer path, so background-only listening can stay low latency.
+        return p.getBoolean(MainActivity.AUDIO_EFFECTS, false);
     }
 
     /**

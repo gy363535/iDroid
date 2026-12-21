@@ -252,10 +252,10 @@
     <string name="settings_audio_effects">System audio effects</string>
     <string name="settings_audio_effects_on">Route guest audio through the normal mixer so the device can apply system effects (e.g. Dolby Atmos / spatial audio, if supported by your device and headphones), which may improve sound quality. Turn off if you notice haptic-sync issues.</string>
     <string name="settings_audio_effects_off">Low-latency path (default), keeps ringtone and vibration in sync</string>
-    <string name="settings_background_audio">Best audio, background listening &amp; controls</string>
-    <string name="settings_background_audio_on">Use the normal mixer for system effects, keep guest music playing after Home or lock, and enable the media session, home-screen widget and Now Playing relay.</string>
-    <string name="settings_background_audio_off">Foreground-only low-latency audio. Background playback, media controls, widget updates and Now Playing relay are off; an added widget shows a disabled state.</string>
-    <string name="settings_background_audio_legacy">The previous system-effects option is still active for foreground audio. Turn this master switch on and off once to replace it; background listening and media controls remain off until then.</string>
+    <string name="settings_background_audio">Background listening &amp; home-screen controls</string>
+    <string name="settings_background_audio_on">Keep guest music playing after Home or lock, and enable the media session, home-screen widget and Now Playing relay. The system audio-effects switch independently selects the normal-mixer or low-latency route.</string>
+    <string name="settings_background_audio_off">Stop background playback, media controls, widget updates and the Now Playing relay when the panel leaves the foreground. The foreground audio route remains controlled by System audio effects.</string>
+    <string name="settings_background_audio_legacy">The previous system-effects preference remains unchanged and only controls the foreground mixer route.</string>
     <string name="settings_media_widget">Add media widget</string>
     <string name="settings_media_widget_detail">Show title, artist, artwork and playback controls on the home screen. Android asks for confirmation; if dismissed, add it again here.</string>
     <string name="media_widget_title">iDroid media</string>

@@ -39,8 +39,18 @@ final class OneTouchAudio {
         return ids != null && ids.length > 0;
     }
 
+    /** Background media retention exists only for iPhone/iPad guests. */
+    static boolean retainAudioInBackground(Context context, Device device) {
+        return BackgroundPlaybackPolicy.retainAfterStop(
+                device != null && device.ios(), backgroundEnabled(context));
+    }
+
+    static boolean retainAudioInBackground(Context context) {
+        return retainAudioInBackground(context, Device.current(context));
+    }
+
     static boolean controlsActive(Context context) {
-        return Device.current(context).ios() && backgroundEnabled(context) && Kernel.guestAlive();
+        return retainAudioInBackground(context) && Kernel.guestAlive();
     }
 
     static boolean shouldAskForWidget(Context context) {
