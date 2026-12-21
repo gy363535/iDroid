@@ -301,6 +301,7 @@ int main(int argc, char** argv) {
     size_t slash = d.find_last_of('/');
     if (slash != std::string::npos) d.resize(slash);
     hostlink::g_volume_socket = strdup((d + "/volume.sock").c_str());
+    hostlink::g_nowplaying_socket = strdup((d + "/nowplaying.sock").c_str());
   }
   if (identity::phone() && !scratch) {
     // MobileGestalt caches its answers, main-screen-width, -height and -scale among them, and

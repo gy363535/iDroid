@@ -120,6 +120,10 @@ int main() {
   check(!valid_ringer_record(0x0B, 0x2F, 1, 0), "ringer usage validation");
   check(!valid_ringer_record(0x0B, 0x2E, 2, 0), "ringer down validation");
   check(!valid_ringer_record(0x0B, 0x2E, 1, 1), "ringer reserved-word validation");
+  check(valid_control_record(0x0C, 0xCD, 1, 0), "media play/pause record");
+  check(valid_control_record(0x0C, 0xB5, 0, 0), "media key release record");
+  check(!valid_control_record(0x0C, 0x01, 1, 0), "unknown consumer usage rejected");
+  check(!valid_control_record(0x0D, 0xCD, 1, 0), "unknown HID page rejected");
   alarm(8);
   unsetenv("IDROID_PANEL_BIND");
   sockaddr_in sa{};

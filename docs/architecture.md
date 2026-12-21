@@ -328,9 +328,12 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   `locationd` can use the receiver. It resumes from the latest Android fix two seconds after
   the last receiver disconnects, allowing a short reconnect. Apps still ask `locationd`,
   which answers as the user allowed each of them.
-- **Audio (`AudioLink.java`).** A process-wide reader plays speaker audio from the audio link
-  through an Android `AudioTrack` after a successful boot, including while the panel is in the
-  background; it is retired on guest end, shutdown or device switch. On iPhone/iPad guests, the
+- **One-touch audio (`OneTouchAudio.java`, `AudioLink.java`).** The former system-effects switch
+  is also the gate for background listening, media-session/widget support and Now Playing relay.
+  When enabled, a process-wide reader plays speaker audio through an Android `AudioTrack` after a
+  successful boot, including while the panel is in the background; when disabled, leaving the
+  Activity retires the reader and returns to the foreground-only lifecycle. The reader is always
+  retired on guest end, shutdown or device switch. On iPhone/iPad guests, the
   reader registers its own audio/input routing callbacks for its full lifetime, enumerates a
   controller headset before each track is routed, and replaces or clears that route after
   background plug/unplug changes. iOS controls its own volume with the volume keys,
@@ -346,7 +349,17 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   or act as a visible panel client. A record that arrives before the HID sink is installed is
   closed at the server so the writer reconnects and replays its latest position. A blocked read
   detects EOF and reconnects with backoff, panel reconnection wakes a sleeping retry and replays
-  the current position, and guest end or device switch closes the channel.
+  the current position, and guest end or device switch closes the channel. The same frame-free
+  HID socket accepts whitelisted consumer-page play/pause/next/previous records from the widget,
+  notification and MediaSession path (`MediaCommander.java`).
+- **Media widget and Now Playing (`MediaWidgetProvider.java`, `PlaybackController.java`,
+  `NowPlayingLink.java`).** Enabled users get an Android app widget and a MediaStyle session.
+  Transport actions are converted to the existing HID consumer usages; no Android-side audio is
+  inserted. The guest reporter (`guest/nowplaying/idroid_nowplaying.m`) uses only the public
+  `MPMusicPlayerController.systemMusicPlayer` item, playback notifications and
+  `MPMediaItemArtwork`. It writes length-framed snapshots to `/dev/idroid-nowplaying`; the kernel
+  relays opaque bytes to the app-private `nowplaying.sock`. Third-party apps without a public
+  system-music item expose transport controls only, and lyrics/private app databases are not read.
 - **Haptics (`HapticLink.java`).** iOS synthesizes its haptics as a waveform and plays it on an
   audio device with the UID `Actuator`, which the speaker's driver has too (`guest/audio`). The
   driver opens `/dev/idroid-haptic` while iOS runs that device, and `ikernel` connects it to

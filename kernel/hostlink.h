@@ -205,6 +205,26 @@ constexpr bool valid_ringer_record(uint32_t page, uint32_t usage, uint32_t down,
   return page == 0x0B && usage == 0x2E && down <= 1 && reserved == 0;
 }
 
+// The same frame-free HID socket carries whitelisted consumer-page media keys from widgets.
+constexpr bool valid_media_control_record(uint32_t page, uint32_t usage, uint32_t down, uint32_t reserved) {
+  if (page != 0x0C || down > 1 || reserved != 0) return false;
+  switch (usage) {
+    case 0xB0:  // Play
+    case 0xB1:  // Pause
+    case 0xB5:  // Next
+    case 0xB6:  // Previous
+    case 0xCD:  // Play/Pause
+      return true;
+    default:
+      return false;
+  }
+}
+
+constexpr bool valid_control_record(uint32_t page, uint32_t usage, uint32_t down, uint32_t reserved) {
+  return valid_ringer_record(page, usage, down, reserved) ||
+         valid_media_control_record(page, usage, down, reserved);
+}
+
 // Starts serving (once per process). Input goes to the sink, on the link's thread.
 void start();
 void set_input_sink(InputSink sink);
@@ -345,5 +365,13 @@ extern const char* g_volume_socket;
 int volume_open(bool cloexec);
 void volume_before_fork();
 void volume_after_fork(bool child);
+
+// Public system Now Playing metadata, reported by the guest's system music-player observer.
+// The kernel only relays length-framed bytes from /dev/idroid-nowplaying to nowplaying.sock.
+inline constexpr char kNowPlayingDevice[] = "/dev/idroid-nowplaying";
+extern const char* g_nowplaying_socket;
+int nowplaying_open(bool cloexec);
+void nowplaying_before_fork();
+void nowplaying_after_fork(bool child);
 
 }  // namespace idroid::hostlink

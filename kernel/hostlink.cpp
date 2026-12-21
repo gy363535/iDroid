@@ -728,10 +728,11 @@ int accept_link(int ls, bool unix_socket) {
   return fd;
 }
 
-// The dedicated ring/silent control socket carries only IDKY switch records. Unlike a panel
-// client it has no display writer, so a background connection cannot trigger frame scans.
+// The dedicated HID control socket carries only whitelisted IDKY records: ring/silent and
+// media transport keys. Unlike a panel client it has no display writer, so a background
+// connection cannot trigger frame scans.
 void* ringer_client_main(void* arg) {
-  pthread_setname_np(pthread_self(), "ringer-link");
+  pthread_setname_np(pthread_self(), "hid-control");
   const int fd = static_cast<int>(reinterpret_cast<intptr_t>(arg));
   uint8_t packet[20];
   size_t have = 0;
@@ -746,7 +747,7 @@ void* ringer_client_main(void* arg) {
     memcpy(&magic, packet, sizeof magic);
     memcpy(w, packet + sizeof magic, sizeof w);
     have = 0;
-    if (magic != kKeyMagic || !valid_ringer_record(w[0], w[1], w[2], w[3])) break;
+    if (magic != kKeyMagic || !valid_control_record(w[0], w[1], w[2], w[3])) break;
 
     Input event{};
     event.kind = Input::kKey;
@@ -1593,6 +1594,185 @@ int volume_open(bool cloexec) {
       std::lock_guard<std::mutex> hold(g_volume_fds_lock);
       g_volume_opening = false;
     }
+    errno = e;
+    return -1;
+  }
+  return pair[1];
+}
+
+// ---- public system Now Playing metadata relay ----
+
+const char* g_nowplaying_socket = nullptr;
+std::mutex g_nowplaying_fds_lock;
+int g_nowplaying_listener = -1;
+bool g_nowplaying_opening = false;
+
+void nowplaying_before_fork() { g_nowplaying_fds_lock.lock(); }
+
+void nowplaying_after_fork(bool child) {
+  if (child && g_nowplaying_listener >= 0) {
+    close(g_nowplaying_listener);
+    g_nowplaying_listener = -1;
+  }
+  g_nowplaying_fds_lock.unlock();
+}
+
+// The guest sends one length-framed metadata blob per change. The kernel is an opaque
+// byte relay: it never parses third-party app databases and never blocks the audio process.
+void* nowplaying_main(void* arg) {
+  const int in = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  int ls = -1;
+  if (g_nowplaying_socket) {
+    ls = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_un sa{};
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof sa.sun_path, "%s", g_nowplaying_socket);
+    auto bind_here = [&]() {
+      if (bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0) return listen(ls, 1) == 0;
+      if (errno != EADDRINUSE) return false;
+      std::string lock_path = std::string(g_nowplaying_socket) + ".lock";
+      int lf = open(lock_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+      if (lf >= 0) flock(lf, LOCK_EX);
+      bool taken = bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+      if (!taken && errno == EADDRINUSE) {
+        struct stat st{};
+        if (lstat(g_nowplaying_socket, &st) == 0 && S_ISSOCK(st.st_mode)) {
+          int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+          bool alive = probe >= 0 && connect(probe, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+          if (probe >= 0) close(probe);
+          if (!alive) {
+            unlink(g_nowplaying_socket);
+            taken = bind(ls, reinterpret_cast<sockaddr*>(&sa), sizeof sa) == 0;
+          }
+        }
+      }
+      if (taken) taken = listen(ls, 1) == 0;
+      if (lf >= 0) {
+        flock(lf, LOCK_UN);
+        close(lf);
+      }
+      return taken;
+    };
+    if (ls < 0 || !bind_here()) {
+      logf("ikernel: now playing link: cannot listen on %s: errno %d", g_nowplaying_socket, errno);
+      if (ls >= 0) close(ls);
+      ls = -1;
+    } else {
+      std::lock_guard<std::mutex> hold(g_nowplaying_fds_lock);
+      g_nowplaying_listener = ls;
+      g_nowplaying_opening = false;
+      logf("ikernel: now playing link on %s", g_nowplaying_socket);
+    }
+  }
+  if (ls < 0) {
+    std::lock_guard<std::mutex> hold(g_nowplaying_fds_lock);
+    g_nowplaying_opening = false;
+  }
+
+  int client = -1;
+  uint8_t buffer[65536];
+  while (true) {
+    pollfd fds[3] = {{in, POLLIN, 0}, {ls, POLLIN, 0},
+                     {client, static_cast<short>(POLLIN | POLLHUP | POLLERR), 0}};
+    if (poll(fds, 3, -1) < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (ls >= 0 && (fds[1].revents & POLLIN)) {
+      int fd = accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
+      if (fd >= 0) {
+        ucred peer{};
+        socklen_t len = sizeof peer;
+        if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) != 0 || peer.uid != getuid()) {
+          close(fd);
+        } else {
+          if (client >= 0) close(client);
+          client = fd;
+          fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+        }
+      }
+    }
+    if (client >= 0 && (fds[2].revents & (POLLIN | POLLHUP | POLLERR))) {
+      ssize_t n = recv(client, buffer, sizeof buffer, MSG_DONTWAIT);
+      if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+        close(client);
+        client = -1;
+      }
+    }
+    if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {
+      ssize_t n = read(in, buffer, sizeof buffer);
+      if (n == 0) break;
+      if (n < 0) {
+        if (errno == EAGAIN || errno == EINTR) continue;
+        break;
+      }
+      if (client >= 0) {
+        size_t off = 0;
+        bool failed = false;
+        while (off < static_cast<size_t>(n)) {
+          ssize_t sent = send(client, buffer + off, static_cast<size_t>(n) - off,
+                              MSG_DONTWAIT | MSG_NOSIGNAL);
+          if (sent > 0) {
+            off += static_cast<size_t>(sent);
+          } else if (sent < 0 && errno == EINTR) {
+            continue;
+          } else {
+            // The Android reader is slow or gone. Drop this snapshot rather than block iOS's
+            // audio process; the next metadata change resynchronizes the length-framed stream.
+            failed = true;
+            break;
+          }
+        }
+        if (failed) {
+          close(client);
+          client = -1;
+        }
+      }
+    }
+  }
+  if (client >= 0) close(client);
+  {
+    std::lock_guard<std::mutex> hold(g_nowplaying_fds_lock);
+    if (g_nowplaying_listener == ls) g_nowplaying_listener = -1;
+  }
+  if (ls >= 0) close(ls);
+  close(in);
+  return nullptr;
+}
+
+int nowplaying_open(bool cloexec) {
+  if (g_audio_owner == 0 || getpid() != g_audio_owner) {
+    errno = EPERM;
+    return -1;
+  }
+  {
+    std::lock_guard<std::mutex> hold(g_nowplaying_fds_lock);
+    if (g_nowplaying_listener >= 0 || g_nowplaying_opening) {
+      errno = EBUSY;
+      return -1;
+    }
+    g_nowplaying_opening = true;
+  }
+  int pair[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) {
+    std::lock_guard<std::mutex> hold(g_nowplaying_fds_lock);
+    g_nowplaying_opening = false;
+    return -1;
+  }
+  fcntl(pair[1], F_SETFL, fcntl(pair[1], F_GETFL) | O_NONBLOCK);
+  if (!cloexec) fcntl(pair[1], F_SETFD, 0);
+  pthread_t t;
+  pthread_attr_t attr;
+  pthread_attr_init(&attr);
+  pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+  int e = create_host_thread(&t, &attr, nowplaying_main,
+                             reinterpret_cast<void*>(static_cast<intptr_t>(pair[0])));
+  pthread_attr_destroy(&attr);
+  if (e != 0) {
+    close(pair[0]);
+    close(pair[1]);
+    std::lock_guard<std::mutex> hold(g_nowplaying_fds_lock);
+    g_nowplaying_opening = false;
     errno = e;
     return -1;
   }

@@ -1181,20 +1181,33 @@ public final class MainActivity extends Activity {
                 // Publish the reader only after boot succeeded, under the same lock that
                 // switchTo/guestEnded use. A stale reader stopped by an old guest can no
                 // longer be handed to this one, and a guest ending waits for this block.
-                if (Device.current(app) != Device.WATCH) {
+                boolean oneTouchAudio = OneTouchAudio.enabled(app);
+                if (Device.current(app) != Device.WATCH && oneTouchAudio) {
                     AudioLink reader = AudioLink.obtain(app, AudioLink.socketPath(app));
                     reader.start(app, AudioLink.socketPath(app));
                     AudioLink.effectsChanged();
                 } else {
-                    // watchOS installs no speaker driver; leaving a reader here only retries
-                    // a socket that never exists after the panel goes away.
+                    // watchOS has no speaker driver, and the foreground-only switch position
+                    // retires the shared reader when the Activity is not on screen.
                     AudioLink.stopLive();
                 }
                 // Ring/silent synchronization is an iPhone/iPad HID control on its dedicated
                 // frame-free socket. It starts only after a successful iOS boot and is retired
                 // for watch/Mac/guest-end paths so it cannot outlive its guest.
-                if (Device.current(app).ios()) RingerLink.start(app);
-                else RingerLink.stopLive();
+                if (Device.current(app).ios()) {
+                    RingerLink.start(app);
+                    if (oneTouchAudio) {
+                        NowPlayingLink.start(app);
+                        PlaybackController.start(app);
+                    } else {
+                        NowPlayingLink.stopLive();
+                        PlaybackController.stopLive();
+                    }
+                } else {
+                    RingerLink.stopLive();
+                    NowPlayingLink.stopLive();
+                    PlaybackController.stopLive();
+                }
             }
             // The Mac has no SendToAndroid poller. Refresh Android's cached roots after repair.
             if (Device.current(app) == Device.MAC) IosFiles.rootsChanged(app);
@@ -1509,9 +1522,17 @@ public final class MainActivity extends Activity {
             inputFocus(false);
         }
         if (volume != null) volume.stop();
-        // The guest keeps running in the background; its speaker link is process-wide and is
-        // retired when the guest system ends, not here. Cutting it here silenced the guest
-        // after Android Home / screen lock.
+        if (OneTouchAudio.enabled(this)) {
+            // The guest keeps running in the background; its speaker link is process-wide and is
+            // retired when the guest system ends, not here. Cutting it here silenced the guest
+            // after Android Home / screen lock.
+            maybeRequestMediaWidget();
+        } else {
+            // Explicit foreground-only position: leaving the panel returns to the old lifecycle.
+            AudioLink.stopLive();
+            NowPlayingLink.stopLive();
+            PlaybackController.stopLive();
+        }
         link.stop();
         if (homeReady != null) homeReady.stop();
         if (macExternal != null) macExternal.stop();
@@ -1521,6 +1542,23 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel, this, gamepad);
         panel.setLink(link);
         super.onStop();
+    }
+
+    private void maybeRequestMediaWidget() {
+        if (!OneTouchAudio.shouldAskForWidget(this)) return;
+        try {
+            android.appwidget.AppWidgetManager manager =
+                    getSystemService(android.appwidget.AppWidgetManager.class);
+            android.content.ComponentName provider =
+                    new android.content.ComponentName(this, MediaWidgetProvider.class);
+            if (manager == null || !manager.isRequestPinAppWidgetSupported()) return;
+            // Android has no rejection callback. Record that the system confirmation was shown
+            // so automatic prompting does not repeat after Home/lock; Settings can ask again.
+            OneTouchAudio.setWidgetDeclined(this, true);
+            manager.requestPinAppWidget(provider, null, null);
+        } catch (RuntimeException ignored) {
+            // Some launchers disable pinning; the Settings row remains the manual fallback.
+        }
     }
 
     @Override

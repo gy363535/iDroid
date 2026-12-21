@@ -47,6 +47,10 @@ public final class BackgroundService extends Service {
         if (s != null) s.stopSelf();
     }
 
+    static boolean isRunning() {
+        return running != null;
+    }
+
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(AppLanguage.wrap(base));
@@ -87,6 +91,10 @@ public final class BackgroundService extends Service {
             startForeground(NOTIFICATION, n, type);
         } else {
             startForeground(NOTIFICATION, n);
+        }
+        if (Device.current(this).ios() && OneTouchAudio.enabled(this)) {
+            PlaybackController.start(this);
+            NowPlayingLink.start(this);
         }
         // Not restarted by the system: a new process has no system running until a boot.
         return START_NOT_STICKY;
@@ -153,6 +161,8 @@ public final class BackgroundService extends Service {
             catch (IllegalArgumentException ignored) { }
             ringerMode = null;
         }
+        PlaybackController.stopLive();
+        NowPlayingLink.stopLive();
         if (running == this) running = null;
         super.onDestroy();
     }

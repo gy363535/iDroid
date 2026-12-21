@@ -1678,17 +1678,35 @@ public final class SettingsActivity extends Activity {
                         MicLink.toggle(this, checked);
                         button.post(this::render);
                     });
-            boolean on = prefs.getBoolean(MainActivity.AUDIO_EFFECTS, false);
+            boolean on = OneTouchAudio.enabled(this);
             ui.switchRow(g, getString(R.string.settings_audio_effects),
                     getString(on ? R.string.settings_audio_effects_on
                             : R.string.settings_audio_effects_off), on,
                     (button, checked) -> {
-                        prefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
-                        // A shared reader can outlive this page. Rebuild its AudioTrack now,
-                        // only when the new value differs from the one it was built for.
-                        AudioLink.effectsChanged();
+                        OneTouchAudio.setEnabled(this, checked);
+                        if (checked) {
+                            if (BackgroundService.isRunning() && Device.current(this) != Device.WATCH) {
+                                AudioLink reader = AudioLink.obtain(getApplicationContext(),
+                                        AudioLink.socketPath(this));
+                                reader.start(getApplicationContext(), AudioLink.socketPath(this));
+                                AudioLink.effectsChanged();
+                                NowPlayingLink.start(this);
+                                PlaybackController.start(this);
+                            }
+                        } else {
+                            AudioLink.stopLive();
+                            NowPlayingLink.stopLive();
+                            PlaybackController.stopLive();
+                        }
                         button.post(this::render);
                     });
+            if (on) {
+                row(g, getString(R.string.settings_media_widget),
+                        getString(OneTouchAudio.widgetAdded(this)
+                                ? R.string.settings_media_widget_detail
+                                : R.string.settings_media_widget_detail),
+                        v -> requestMediaWidgetPin());
+            }
         }
         if (Device.current(this).ios()) {
             LinearLayout priv = group(null);
@@ -1701,6 +1719,21 @@ public final class SettingsActivity extends Activity {
                     v -> appPermissions());
         if (Build.VERSION.SDK_INT >= 37) {
             lanDetail = row(g, getString(R.string.net_lan), getString(lanSummary()), v -> manageLan());
+        }
+    }
+
+    private void requestMediaWidgetPin() {
+        try {
+            android.appwidget.AppWidgetManager manager =
+                    getSystemService(android.appwidget.AppWidgetManager.class);
+            if (manager == null || !manager.isRequestPinAppWidgetSupported()) return;
+            OneTouchAudio.setWidgetDeclined(this, false);
+            android.content.ComponentName provider =
+                    new android.content.ComponentName(this, MediaWidgetProvider.class);
+            manager.requestPinAppWidget(provider, null, null);
+        } catch (RuntimeException ignored) {
+            // The launcher may not support pinned-widget requests; the widget remains available
+            // from Android's normal widget picker.
         }
     }
 
