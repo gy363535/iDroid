@@ -44,6 +44,7 @@
 #include "commpage.h"
 #include "diskimage.h"
 #include "cred.h"
+#include "cpu_topo.h"
 #include "darwin.h"
 #include "ipc.h"
 #include "kevent.h"
@@ -72,6 +73,8 @@ struct ExitWatch {
 const char* g_guest_env[16];
 bool g_guest_env_all[16];
 int g_nguest_env = 0;
+const char* g_p_core_programs = nullptr;
+const char* g_e_core_programs = nullptr;
 bool g_sileo_enabled = false;
 bool g_tweaks_enabled = false;
 const char* g_panel_env = nullptr;
@@ -522,14 +525,11 @@ Proc* by_host_pid(int32_t hp) {
   return nullptr;
 }
 
-// Copies a NULL-terminated guest string array into the host heap.
-// True when --only names this program (or is not given).
-bool only_matches(const char* gpath) {
-  if (!g_log_only[0]) return true;
+bool program_matches(const char* gpath, const char* names) {
   const char* base = strrchr(gpath, '/');
   base = base ? base + 1 : gpath;
   size_t n = strlen(base);
-  for (const char* p = g_log_only; *p;) {
+  for (const char* p = names; *p;) {
     const char* e = strchr(p, ',');
     size_t len = e ? static_cast<size_t>(e - p) : strlen(p);
     if (len == n && strncmp(p, base, n) == 0) return true;
@@ -538,6 +538,37 @@ bool only_matches(const char* gpath) {
   return false;
 }
 
+bool only_matches(const char* gpath) {
+  return !g_log_only[0] || program_matches(gpath, g_log_only);
+}
+
+// Set the exec thread's affinity before any guest threads are created. An
+// in-process exec and a fork inherit it, so put the original mask back when
+// an unlisted helper (or a command started from Terminal) replaces the image.
+void exec_affinity(const char* path) {
+  if (!g_p_core_programs && !g_e_core_programs) return;
+  static cpu_set_t original;
+  static const cpu_set_t* active;
+  const auto& topo = cpu_topo::info();
+  if (!topo.heterogeneous) return;
+  const cpu_set_t* selected = nullptr;
+  if (g_p_core_programs && program_matches(path, g_p_core_programs)) selected = &topo.p_mask;
+  else if (g_e_core_programs && program_matches(path, g_e_core_programs)) selected = &topo.e_mask;
+  if (selected == active) return;
+  // Keep the original mask across a switch between clusters, including a child
+  // of a selected app that execs a program on the other cluster.
+  if (!active && sched_getaffinity(0, sizeof original, &original) != 0) return;
+  if (selected) {
+    cpu_set_t allowed;
+    CPU_AND(&allowed, &original, selected);
+    if (CPU_COUNT(&allowed) >= 2 && !CPU_EQUAL(&original, &allowed) &&
+        !sched_setaffinity(0, sizeof allowed, &allowed)) {
+      active = selected;
+      return;
+    }
+  }
+  if (active && !sched_setaffinity(0, sizeof original, &original)) active = nullptr;
+}
 
 // The strings added to a program's environment, into `out` (room for 19): the --system-env
 // ones, the --guest-env ones unless --only names other programs (some daemons do not survive
@@ -1171,6 +1202,7 @@ static void publish_dyld(const loader::Image& dyld, bool notify_exec) {
   ipc::set_reclaim_buffer(0, 0);
   char resolved[path::kMax];
   record_exec_image(path_buf, resolved, sizeof resolved, argc, argv);
+  exec_affinity(resolved);
   snprintf(g_exe_path, 1024, "%s", resolved);
   // Opt-in rootless ElleKit / TweakInject injection into SpringBoard, UIKit apps and the
   // daemons tweaks name (load_tweak_daemons). Disabled by default. Both --sileo and --tweaks must be enabled; a guest process

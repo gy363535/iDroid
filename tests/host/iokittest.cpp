@@ -1630,6 +1630,92 @@ static void test_credential_manager() {
            static_cast<int32_t>(0xe00002f0));  // kIOReturnNotFound
   }
   expect("other env var returns zero", acm_call(conn, env_req(69), 128, reply, logged), 0);
+
+  constexpr int32_t kBadArg = static_cast<int32_t>(0xe00002c2);
+  constexpr int32_t kNoSpace = static_cast<int32_t>(0xe00002db);
+
+  // External-form lookup (0x12: 5 bytes; 0x25: 9 bytes with tracking word).
+  for (uint8_t op : {uint8_t{0x12}, uint8_t{0x25}}) {
+    const uint32_t want_len = op == 0x25 ? 9u : 5u;
+    expect("ACM external form rejects short request",
+           acm_call(conn, command(op), 32, reply, logged), kBadArg);
+    std::string zero_req = command(op) + std::string(16, 0);
+    expect("ACM external form rejects undersized output",
+           acm_call(conn, zero_req, want_len - 1, reply, logged), kNoSpace);
+    expect("ACM external form all-zero id succeeds",
+           acm_call(conn, zero_req, 32, reply, logged), 0);
+    std::string body = inbandFrom(reply);
+    expect("ACM external form all-zero id returns valid=0",
+           body.size() == want_len && u32At(body, 0) == 0 && (want_len == 5 || u32At(body, 5) == 0), 1);
+
+    std::string nz_req = zero_req;
+    nz_req[12] = 0x5a;
+    expect("ACM external form non-zero id succeeds",
+           acm_call(conn, nz_req, 32, reply, logged), 0);
+    body = inbandFrom(reply);
+    expect("ACM external form non-zero id returns valid=1",
+           body.size() == want_len && u32At(body, 0) == 1 && (want_len == 5 || u32At(body, 5) == 1), 1);
+  }
+
+  // ACL constraint verification (0x0b and 0x20).
+  auto acl_req = [&](uint8_t op, const std::string& constraint, bool with_op) {
+    std::string req = command(op) + std::string(16, '\x11');
+    put32(req, static_cast<uint32_t>(constraint.size()));
+    req += constraint;
+    if (with_op) {
+      put32(req, 2);
+      req += "oe";
+    }
+    req.push_back(1);  // preflight
+    put32(req, 0);     // max_global_cred_age
+    put32(req, 0);     // param_count
+    return req;
+  };
+  const std::string der_true_ff("\x01\x01\xff", 3);
+  const std::string der_true_01("\x01\x01\x01", 3);
+  const std::string der_false("\x01\x01\x00", 3);
+  const std::string der_cup("\x31\x0a\x30\x08\x0c\x03" "cup\x01\x01\xff", 12);
+
+  expect("ACM 0x0b DER true undersized output returns kIOReturnNoSpace",
+         acm_call(conn, acl_req(0x0b, der_true_ff, false), 19, reply, logged), kNoSpace);
+  expect("ACM 0x0b DER true succeeds",
+         acm_call(conn, acl_req(0x0b, der_true_ff, false), 64, reply, logged), 0);
+  {
+    std::string body = inbandFrom(reply);
+    expect("ACM 0x0b DER true returns 20-byte satisfied leaf reply",
+           body.size() == 20 && u32At(body, 0) == 1 && u32At(body, 4) == 6 &&
+               u32At(body, 8) == 2 && u32At(body, 16) == 0,
+           1);
+  }
+
+  expect("ACM 0x20 DER true (0x01) succeeds",
+         acm_call(conn, acl_req(0x20, der_true_01, true), 64, reply, logged), 0);
+  {
+    std::string body = inbandFrom(reply);
+    expect("ACM 0x20 DER true returns 20-byte satisfied leaf reply",
+           body.size() == 20 && u32At(body, 0) == 1 && u32At(body, 4) == 6, 1);
+  }
+
+  expect("ACM 0x20 DER false succeeds",
+         acm_call(conn, acl_req(0x20, der_false, true), 64, reply, logged), 0);
+  {
+    std::string body = inbandFrom(reply);
+    expect("ACM 0x20 DER false returns 20-byte unsatisfied leaf reply",
+           body.size() == 20 && u32At(body, 0) == 0 && u32At(body, 4) == 6 && u32At(body, 8) == 1, 1);
+  }
+
+  expect("ACM 0x20 passcode constraint undersized output returns kIOReturnNoSpace",
+         acm_call(conn, acl_req(0x20, der_cup, true), 23, reply, logged), kNoSpace);
+  expect("ACM 0x20 passcode constraint succeeds",
+         acm_call(conn, acl_req(0x20, der_cup, true), 64, reply, logged), 0);
+  {
+    std::string body = inbandFrom(reply);
+    expect("ACM 0x20 passcode constraint returns 24-byte unsatisfied passcode reply",
+           body.size() == 24 && u32At(body, 0) == 0 && u32At(body, 4) == 1 && u32At(body, 16) == 4, 1);
+  }
+
+  expect("ACM 0x0b malformed constraint returns kIOReturnBadArgument",
+         acm_call(conn, acl_req(0x0b, std::string("\x01\x01\x02", 3), false), 64, reply, logged), kBadArg);
 }
 
 // Threads that look services up and open them all at once, from the process's first call on, which
@@ -2797,6 +2883,37 @@ int main() {
   expect("match IOPlatformExpertDevice", ask(2873, 0, matchPed, nullptr, mig::Kobj::kIoMain, &ports), 0);
   uint32_t pedNode = (!ports.empty() && ports[0] >= 0x4000) ? (ports[0] - 0x4000) : 0;
   expect("IOPlatformExpertDevice found", pedNode != 0 ? 1 : 0, 1);
+
+  // Out-of-line replies from several threads: each thread's reply bytes must stay its own from
+  // the time serve() returns until the caller has copied them (as the mach message send does).
+  {
+    std::vector<std::pair<uint32_t, std::string>> distinct;
+    for (uint32_t n = 1; n < 64 && distinct.size() < 4; ++n) {
+      std::string ool;
+      if (ask(2811, n, "", nullptr, mig::Kobj::kIoObject, nullptr, &ool) != 0 || ool.empty()) continue;
+      bool seen = false;
+      for (const auto& d : distinct) seen = seen || d.second == ool;
+      if (!seen) distinct.push_back({n, ool});
+    }
+    expect("ool threads: found nodes with different property bytes", distinct.size() >= 2 ? 1 : 0, 1);
+    const char* env = getenv("IOKITTEST_OOL_ITERS");
+    const int iters = env ? atoi(env) : 20000;
+    std::atomic<int> bad{0};
+    std::atomic<bool> go{false};
+    std::vector<std::thread> threads;
+    for (const auto& d : distinct) {
+      threads.emplace_back([&, node = d.first, want = d.second] {
+        while (!go.load()) std::this_thread::yield();
+        for (int i = 0; i < iters && bad.load() == 0; ++i) {
+          std::string ool;
+          if (ask(2811, node, "", nullptr, mig::Kobj::kIoObject, nullptr, &ool) != 0 || ool != want) ++bad;
+        }
+      });
+    }
+    go = true;
+    for (auto& t : threads) t.join();
+    expect("ool threads: every reply keeps its own bytes", bad.load(), 0);
+  }
 
   expect("IOPlatformExpertDevice class", ask(2800, pedNode, "", &payload), 0);
   checkStr("IOPlatformExpertDevice class name", cstrFrom(payload), "IOPlatformExpertDevice");
