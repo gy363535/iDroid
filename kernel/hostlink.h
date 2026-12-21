@@ -199,6 +199,12 @@ struct Input {
 };
 using InputSink = void (*)(const Input&);
 
+// The dedicated ringer socket accepts exactly the consumer-page volume-down record used
+// for Android's silent/ring position. Every word must match; upper usage bits are not masked.
+constexpr bool valid_ringer_record(uint32_t page, uint32_t usage, uint32_t down, uint32_t reserved) {
+  return page == 0x0B && usage == 0x2E && down <= 1 && reserved == 0;
+}
+
 // Starts serving (once per process). Input goes to the sink, on the link's thread.
 void start();
 void set_input_sink(InputSink sink);

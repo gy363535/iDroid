@@ -194,16 +194,73 @@ final class AudioLink {
     private AudioTrack active;
     /** The effect setting the current (or next) track was built for, guarded by this. */
     private Boolean effectsEnabled;
+    // Routing observers live for the shared reader, not the Activity's foreground interval.
+    private android.os.Handler routingHandler;
+    private android.media.AudioDeviceCallback routingAudioCallback;
+    private android.hardware.input.InputManager.InputDeviceListener routingInputListener;
+    // A device enumeration started before a newer plug/unplug callback must not publish last.
+    private long headsetGeneration;
 
     // Both input and audio device callbacks can be first on plug or unplug.
     // Hold the same lock when detaching a track, so callbacks never race release().
     void onDevicesChanged(Context context) {
-        if (!running) return;
-        AudioDeviceInfo device = GamepadAudio.headset(context);
+        refreshHeadset(context);
+    }
+
+    private void refreshHeadset() {
+        refreshHeadset(app);
+    }
+
+    private void refreshHeadset(Context context) {
+        if (!running || context == null) return;
+        final long generation;
         synchronized (this) {
             if (!running) return;
+            generation = ++headsetGeneration;
+        }
+        AudioDeviceInfo device = GamepadAudio.headset(context);
+        synchronized (this) {
+            // A newer enumeration owns the field once this one is stale, even if it has not
+            // published yet; its result is the only one allowed to land after its query.
+            if (!running || generation != headsetGeneration) return;
             headset = device;
             if (active != null) route();
+        }
+    }
+
+    private void registerRoutingObservers() {
+        if (app == null || audioManager == null || routingAudioCallback != null
+                || !Device.current(app).ios()) return;
+        routingHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        routingAudioCallback = new android.media.AudioDeviceCallback() {
+            @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { refreshHeadset(); }
+            @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { refreshHeadset(); }
+        };
+        routingInputListener = new android.hardware.input.InputManager.InputDeviceListener() {
+            @Override public void onInputDeviceAdded(int deviceId) { refreshHeadset(); }
+            @Override public void onInputDeviceRemoved(int deviceId) { refreshHeadset(); }
+            @Override public void onInputDeviceChanged(int deviceId) { refreshHeadset(); }
+        };
+        audioManager.registerAudioDeviceCallback(routingAudioCallback, routingHandler);
+        android.hardware.input.InputManager input =
+                app.getSystemService(android.hardware.input.InputManager.class);
+        if (input != null) input.registerInputDeviceListener(routingInputListener, routingHandler);
+        refreshHeadset();
+    }
+
+    private void unregisterRoutingObservers() {
+        android.media.AudioDeviceCallback audioCallback = routingAudioCallback;
+        android.hardware.input.InputManager.InputDeviceListener inputListener = routingInputListener;
+        routingHandler = null;
+        routingAudioCallback = null;
+        routingInputListener = null;
+        if (audioManager != null && audioCallback != null) {
+            audioManager.unregisterAudioDeviceCallback(audioCallback);
+        }
+        if (app != null && inputListener != null) {
+            android.hardware.input.InputManager input =
+                    app.getSystemService(android.hardware.input.InputManager.class);
+            if (input != null) input.unregisterInputDeviceListener(inputListener);
         }
     }
 
@@ -279,6 +336,7 @@ final class AudioLink {
             focusGain = 1f;
         }
         started = true;
+        registerRoutingObservers();
         thread = new Thread(this::run, "audio-link");
         thread.start();
     }
@@ -412,6 +470,8 @@ final class AudioLink {
             try { s.close(); } catch (IOException ignored) { }
         }
         if (t != null) t.interrupt();
+        // The worker has been told to exit; no plug callback may resurrect routing state.
+        unregisterRoutingObservers();
     }
 
     private static void raiseAudioPriority() {
@@ -475,16 +535,13 @@ final class AudioLink {
                     builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
                 }
                 track = builder.build();
-                // Device callbacks are only registered while the Activity is started, so a
-                // controller headset already attached during a background boot has no event.
-                // Use the same iOS-phone/tablet scope as the runtime callbacks; Mac guests keep
-                // their existing routing and do not receive controller-headset preferences.
-                AudioDeviceInfo initialHeadset =
-                        app != null && Device.current(app).ios() ? GamepadAudio.headset(app) : null;
                 appliedGain = -1f;  // a fresh track starts at full volume; reapply focus gain
+                // Re-enumerate for every replacement track. The reader and its routing
+                // observers survive HOME/lock, so a controller changed in the background must
+                // replace or clear the cached device instead of being ignored when non-null.
+                if (app != null && Device.current(app).ios()) refreshHeadset(app);
                 synchronized (this) {
                     if (!running) break;
-                    if (headset == null) headset = initialHeadset;
                     active = track;
                     route();
                 }

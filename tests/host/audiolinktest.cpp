@@ -9,6 +9,7 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -111,8 +112,78 @@ static void check_private_connection() {
   puts("private audio across TCP retries: ok");
 }
 
+static std::atomic<int> ringer_sink_down{-1};
+
+static void test_ringer_sink(const idroid::hostlink::Input& event) {
+  if (event.kind == idroid::hostlink::Input::kKey) ringer_sink_down.store(static_cast<int>(event.b));
+}
+
+static void send_ringer_record(int fd, uint32_t down) {
+  const uint32_t packet[5] = {0x594B4449, 0x0B, 0x2E, down, 0};
+  check(write(fd, packet, sizeof packet) == sizeof packet, "ringer record write");
+}
+
+// Before iokit installs g_sink, the dedicated listener must close the first connection.
+// Android's writer then reconnects and replays its current position after sink installation.
+static void check_ringer_startup_replay() {
+  using namespace idroid::hostlink;
+  const char* tmp = getenv("TMPDIR");
+  if (!tmp || !*tmp) tmp = access("/data/local/tmp", W_OK) == 0 ? "/data/local/tmp" : "/tmp";
+  std::string dir = tmp;
+  dir += "/ringerlink-XXXXXX";
+  check(mkdtemp(dir.data()) != nullptr, "ringer private directory");
+  const std::string path = dir + "/ringer.sock";
+  g_port = 0;
+  g_panel_socket = nullptr;
+  g_ringer_socket = path.c_str();
+  set_input_sink(nullptr);
+  start();
+
+  sockaddr_un un{};
+  un.sun_family = AF_UNIX;
+  un.sun_path[sizeof(un.sun_path) - 1] = '\0';
+  strncpy(un.sun_path, path.c_str(), sizeof(un.sun_path) - 1);
+  auto connect_ringer = [&]() {
+    for (int i = 0; i < 100; ++i) {
+      int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+      check(fd >= 0, "ringer client socket");
+      if (connect(fd, reinterpret_cast<sockaddr*>(&un), sizeof un) == 0) return fd;
+      close(fd);
+      usleep(10000);
+    }
+    return -1;
+  };
+
+  int first = connect_ringer();
+  check(first >= 0, "ringer listener before HID sink");
+  send_ringer_record(first, 0);
+  char eof_byte;
+  check(recv(first, &eof_byte, 1, 0) == 0, "ringer closed while HID sink absent");
+  close(first);
+
+  set_input_sink(test_ringer_sink);
+  int second = connect_ringer();
+  check(second >= 0, "ringer reconnect after HID sink");
+  send_ringer_record(second, 1);
+  for (int i = 0; i < 100 && ringer_sink_down.load() != 1; ++i) usleep(10000);
+  check(ringer_sink_down.load() == 1, "ringer position replayed after HID sink ready");
+  close(second);
+
+  g_ringer_socket = nullptr;
+  set_input_sink(nullptr);
+  check(unlink(path.c_str()) == 0 && rmdir(dir.c_str()) == 0, "ringer cleanup");
+  puts("ringer startup close and reconnect replay: ok");
+}
+
 int main() {
   using namespace idroid::hostlink;
+  check(valid_ringer_record(0x0B, 0x2E, 0, 0), "silent ringer record");
+  check(valid_ringer_record(0x0B, 0x2E, 1, 0), "ring ringer record");
+  check(!valid_ringer_record(0x0C, 0x2E, 1, 0), "ringer page validation");
+  check(!valid_ringer_record(0x0B, 0x0001002E, 1, 0), "complete ringer usage validation");
+  check(!valid_ringer_record(0x0B, 0x2F, 1, 0), "ringer usage validation");
+  check(!valid_ringer_record(0x0B, 0x2E, 2, 0), "ringer down validation");
+  check(!valid_ringer_record(0x0B, 0x2E, 1, 1), "ringer reserved-word validation");
   alarm(8);
   unsetenv("IDROID_PANEL_BIND");
   sockaddr_in sa{};
@@ -150,4 +221,5 @@ int main() {
   }
   close_speaker(speaker);
   puts("speaker handoff and reconnect: ok");
+  check_ringer_startup_replay();
 }

@@ -746,13 +746,20 @@ void* ringer_client_main(void* arg) {
     memcpy(&magic, packet, sizeof magic);
     memcpy(w, packet + sizeof magic, sizeof w);
     have = 0;
-    if (magic != kKeyMagic || w[0] != 0x0B || (w[1] & 0xffff) != 0x2E || w[2] > 1 || w[3] != 0) break;
+    if (magic != kKeyMagic || !valid_ringer_record(w[0], w[1], w[2], w[3])) break;
 
     Input event{};
     event.kind = Input::kKey;
-    event.a = w[0] << 16 | (w[1] & 0xffff);
+    event.a = w[0] << 16 | w[1];
     event.b = w[2];
-    if (InputSink sink = g_sink.load()) sink(event);
+    InputSink sink = g_sink.load();
+    if (!sink) {
+      // The HID owner has not installed its sink yet. Close so Android's writer reconnects
+      // and replays its current position; keeping this one open would drop the startup value.
+      logf("ikernel: ringer link closed before the HID sink is ready");
+      break;
+    }
+    sink(event);
   }
   close(fd);
   return nullptr;
