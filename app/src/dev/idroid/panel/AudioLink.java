@@ -121,24 +121,20 @@ final class AudioLink {
                     focusGain = 1f;
                     break;
                 case android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK:
-                    // Navigation / notification: keep the guest quiet, but we still own focus.
-                    focusGain = 0.25f;
+                    // Navigation / notification may be delivered to a request that is still
+                    // DELAYED and has never owned focus. It must stay silent until GAIN.
+                    focusGain = focusGranted ? 0.25f : 0f;
                     break;
                 case android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT:
                     // Call / ringtone: silence now; Android restores focus when it ends.
                     focusGain = 0f;
                     break;
                 case android.media.AudioManager.AUDIOFOCUS_LOSS:
-                    // Permanent loss is NOT auto-restored. Retire this request so a late
+                    // Permanent loss is NOT auto-restored. Unregister the request so a late
                     // GAIN cannot resurrect it, stay muted for the rest of the burst, and
                     // re-request only when a new burst starts.
-                    claim.abandoned = true;
-                    focus = null;
-                    focusGranted = false;
-                    focusPending = false;
                     focusLostForBurst = true;
-                    focusGain = 0f;
-                    nextFocusRetryMs = 0;
+                    releaseClaimLocked();
                     break;
             }
             Log.i(TAG, "audio focus change=" + change + " gain=" + focusGain
@@ -264,16 +260,19 @@ final class AudioLink {
             focusGranted = granted;
             focusPending = delayed;  // DELAYED waits for a GAIN callback, does not retry
             focusGain = granted ? 1f : 0f;
-            if (!granted && !delayed) {
-                // No focus was granted and no callback is expected. Retire this claim so
-                // retryFocusIfNeeded() can build a fresh request on a slow cadence.
-                claim.abandoned = true;
-                focus = null;
-            }
             // Retry only an outright FAILED request, never a DELAYED one (it has a
             // callback) and never a permanent loss (wait for the next burst).
-            nextFocusRetryMs = (!granted && !delayed)
+            long retryAt = (!granted && !delayed)
                     ? android.os.SystemClock.elapsedRealtime() + FOCUS_RETRY_MS : 0;
+            if (!granted && !delayed) {
+                // Android registered the listener before returning FAILED. Abandon the
+                // rejected request to release that registration, while preserving the
+                // retry deadline for a fresh request on the next slow-cadence attempt.
+                releaseClaimLocked();
+                nextFocusRetryMs = retryAt;
+            } else {
+                nextFocusRetryMs = 0;
+            }
             Log.i(TAG, "audio focus request=" + r + " granted=" + granted
                     + " pending=" + delayed + " gain=" + focusGain + " generation=" + generation);
             // If stop() ran while the request was in flight, release the late grant now
@@ -296,32 +295,36 @@ final class AudioLink {
         requestFocus();
     }
 
+    /**
+     * Unregister the current request. Android registers its focus listener before a
+     * request returns, so this is required for pending, granted, failed and permanently
+     * lost claims alike. Callers hold the link lock.
+     */
+    private void releaseClaimLocked() {
+        FocusClaim claim = focus;
+        if (claim != null) {
+            // Retire the generation before touching Android, so a queued callback from
+            // this burst can no longer affect the next one.
+            claim.abandoned = true;
+            focus = null;
+            try {
+                audioManager.abandonAudioFocusRequest(claim.request);
+            } catch (RuntimeException e) {
+                Log.w(TAG, "audio focus abandon failed", e);
+            }
+        }
+        focusGranted = false;
+        focusPending = false;
+        focusGain = 0f;
+        appliedGain = -1f;
+    }
+
     private void abandonFocus() {
         if (audioManager == null) return;
         synchronized (this) {
-            FocusClaim claim = focus;
-            if (claim != null) {
-                // Retire the generation before touching Android, so a queued callback
-                // from this burst can no longer affect the next one.
-                claim.abandoned = true;
-                focus = null;
-                // Abandon both a granted focus and a pending DELAYED request. Otherwise a
-                // short sound that drains during a call leaves the delayed request alive;
-                // on hangup its GAIN callback would hand focus to an idle, silent link.
-                if (focusGranted || focusPending) {
-                    try {
-                        audioManager.abandonAudioFocusRequest(claim.request);
-                    } catch (RuntimeException e) {
-                        Log.w(TAG, "audio focus abandon failed", e);
-                    }
-                }
-            }
-            focusGranted = false;
-            focusPending = false;
             // focusLostForBurst is deliberately kept: a permanent LOSS must last until a
             // new burst calls requestFocus(), not be cleared by its drain's abandon.
-            focusGain = 0f;
-            appliedGain = -1f;
+            releaseClaimLocked();
             nextFocusRetryMs = 0;
         }
     }
