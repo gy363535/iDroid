@@ -27,6 +27,16 @@ public final class PlaybackCommandsTest {
         check(PlaybackCommands.toggle(false, false) == PlaybackCommands.Transport.PLAY_PAUSE,
                 "unknown source toggle must send generic Play/Pause");
 
+        check(PlaybackCommands.displayedPlayPauseKey(true, true) == PlaybackCommands.HID_PAUSE,
+                "playing widget/notification button must send explicit Pause");
+        check(PlaybackCommands.displayedPlayPauseKey(true, false) == PlaybackCommands.HID_PLAY,
+                "paused widget/notification button must send explicit Play");
+        check(PlaybackCommands.displayedPlayPauseKey(false, true)
+                        == PlaybackCommands.HID_PLAY_PAUSE,
+                "unknown widget/notification state must send generic Play/Pause");
+        check(PlaybackCommands.keyUsage(PlaybackCommands.Transport.NONE) == 0,
+                "suppressed transport decision must not send a HID key");
+
         System.out.println("PlaybackCommandsTest: ok");
     }
 

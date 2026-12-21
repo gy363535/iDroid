@@ -1113,6 +1113,8 @@ public final class SettingsActivity extends Activity {
                 indexSetting(R.string.mic_input,
                         "microphone audio input 麦克风 录音 语音", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
+            }
+            if (ios) {
                 indexSetting(R.string.settings_background_audio,
                         "audio effects sound equalizer background listen playback media "
                                 + "dolby atmos 音效 声音 均衡器 后台 听歌 播放 播控 杜比 全景声",
@@ -1122,8 +1124,6 @@ public final class SettingsActivity extends Activity {
                             "home screen widget now playing media controls 桌面 组件 小部件 播控",
                             Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
                 }
-            }
-            if (ios) {
                 indexSetting(R.string.settings_privilege,
                         "privilege shizuku root adb 权限 提权", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
@@ -1686,6 +1686,9 @@ public final class SettingsActivity extends Activity {
                         MicLink.toggle(this, checked);
                         button.post(this::render);
                     });
+        }
+        if (current.ios()) {
+            g = group(null);
             android.content.SharedPreferences panelPrefs =
                     getSharedPreferences(OneTouchAudio.PREFS, MODE_PRIVATE);
             boolean oneTouchOn = OneTouchAudio.backgroundEnabled(this);
@@ -1702,13 +1705,15 @@ public final class SettingsActivity extends Activity {
                         // legacy key keeps AudioLink's existing preference read path compatible.
                         panelPrefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
                         if (checked) {
-                            if (BackgroundService.isRunning() && Device.current(this) != Device.WATCH) {
-                                AudioLink reader = AudioLink.obtain(getApplicationContext(),
-                                        AudioLink.socketPath(this));
-                                reader.start(getApplicationContext(), AudioLink.socketPath(this));
+                            android.content.Context app = getApplicationContext();
+                            BackgroundService.start(app);
+                            if (BackgroundService.isRunning()) {
+                                AudioLink reader = AudioLink.obtain(app, AudioLink.socketPath(app));
+                                reader.start(app, AudioLink.socketPath(app));
                                 AudioLink.effectsChanged();
-                                NowPlayingLink.start(this);
-                                PlaybackController.start(this);
+                                RingerLink.start(app);
+                                NowPlayingLink.start(app);
+                                PlaybackController.start(app);
                             }
                         } else {
                             NowPlayingLink.stopLive();

@@ -736,6 +736,7 @@ void* ringer_client_main(void* arg) {
   const int fd = static_cast<int>(reinterpret_cast<intptr_t>(arg));
   uint8_t packet[20];
   size_t have = 0;
+  InputSink used_sink = nullptr;
   while (true) {
     ssize_t r = recv(fd, packet + have, sizeof packet - have, 0);
     if (r < 0 && errno == EINTR) continue;
@@ -751,6 +752,7 @@ void* ringer_client_main(void* arg) {
 
     Input event{};
     event.kind = Input::kKey;
+    event.source = fd;
     event.a = w[0] << 16 | w[1];
     event.b = w[2];
     InputSink sink = g_sink.load();
@@ -760,8 +762,17 @@ void* ringer_client_main(void* arg) {
       logf("ikernel: ringer link closed before the HID sink is ready");
       break;
     }
+    used_sink = sink;
     sink(event);
   }
+  // A media key can be down when its dedicated socket closes (Android process death, Wi-Fi
+  // reset, or a short write). Publish the same source disconnect as a panel client so the HID
+  // owner releases consumer-page state instead of leaving Play/Pause logically held.
+  Input ended{};
+  ended.kind = Input::kDisconnected;
+  ended.source = fd;
+  InputSink cleanup_sink = used_sink ? used_sink : g_sink.load();
+  if (cleanup_sink) cleanup_sink(ended);
   close(fd);
   return nullptr;
 }

@@ -42,12 +42,14 @@ struct id_np_header {
   BOOL enabled;
   BOOL observing;
   dispatch_source_t readSource;
+  dispatch_queue_t ioQueue;
+  NSUInteger connectionGeneration;
   NSData *lastPacket;
 }
 + (instancetype)shared;
 - (void)start;
 - (void)publish;
-- (void)handleControlByte:(char)value;
+- (void)handleControlByte:(char)value generation:(NSUInteger)generation;
 @end
 
 @implementation IDNowPlayingReporter
@@ -61,12 +63,26 @@ struct id_np_header {
   return reporter;
 }
 
+- (NSUInteger)currentGeneration {
+  @synchronized (self) {
+    return connectionGeneration;
+  }
+}
+
+- (NSUInteger)bumpGeneration {
+  @synchronized (self) {
+    return ++connectionGeneration;
+  }
+}
+
 - (instancetype)init {
   self = [super init];
   if (self) {
     fd = -1;
     enabled = NO;
     observing = NO;
+    connectionGeneration = 0;
+    ioQueue = dispatch_queue_create("dev.idroid.nowplaying.io", DISPATCH_QUEUE_SERIAL);
   }
   return self;
 }
@@ -87,93 +103,110 @@ struct id_np_header {
 }
 
 - (void)scheduleRetry {
-  if (fd >= 0) return;
-  [NSTimer scheduledTimerWithTimeInterval:5.0
-                                   target:self
-                                 selector:@selector(connect)
-                                 userInfo:nil
-                                  repeats:NO];
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)), ioQueue, ^{
+    [self openConnectionOnIO];
+  });
 }
 
 - (void)connect {
+  dispatch_async(ioQueue, ^{
+    [self openConnectionOnIO];
+  });
+}
+
+- (void)openConnectionOnIO {
   if (fd >= 0) return;
   // The relay is bidirectional: the host sends '1' when an Android consumer connects and
   // '0' when it disconnects. O_RDWR is valid for the kernel's socketpair-backed device.
-  fd = open(ID_NP_DEVICE, O_RDWR | O_NONBLOCK | O_CLOEXEC);
-  if (fd < 0) {
+  int opened = open(ID_NP_DEVICE, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+  if (opened < 0) {
     [self scheduleRetry];
     return;
   }
 
-  readSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0,
-                                      dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-  if (!readSource) {
-    [self closeFd];
+  NSUInteger generation = [self bumpGeneration];
+  fd = opened;
+  dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)opened, 0,
+                                                    ioQueue);
+  if (!source) {
+    if (opened >= 0) close(opened);
+    fd = -1;
     [self scheduleRetry];
     return;
   }
-  dispatch_source_set_event_handler(readSource, ^{
-    [self readControl];
+  readSource = source;
+  dispatch_source_set_event_handler(source, ^{
+    [self readControlFd:opened generation:generation];
   });
-  dispatch_source_set_cancel_handler(readSource, ^{
-    // fd is closed by closeFd after the source is cancelled.
+  dispatch_source_set_cancel_handler(source, ^{
+    // The cancel handler runs on ioQueue after queued read events, so an in-flight read cannot
+    // touch a descriptor that has already been closed or reused.
+    if (opened >= 0) close(opened);
   });
-  dispatch_resume(readSource);
+  dispatch_resume(source);
 }
 
 - (void)closeFd {
-  int oldFd = fd;
-  fd = -1;
-  if (readSource) {
-    dispatch_source_cancel(readSource);
-    // The file descriptor is closed below; GCD's internal cancellation retain keeps the source
-    // alive until cancellation has completed.
-    dispatch_release(readSource);
-    readSource = nil;
-  }
-  if (oldFd >= 0) close(oldFd);
+  dispatch_async(ioQueue, ^{
+    [self closeConnectionOnIO];
+  });
 }
 
-- (void)readControl {
-  if (fd < 0) return;
+- (void)closeConnectionOnIO {
+  int oldFd = fd;
+  fd = -1;
+  [self bumpGeneration];
+  [lastPacket release];
+  lastPacket = nil;
+  dispatch_source_t source = readSource;
+  readSource = nil;
+  if (source) {
+    dispatch_source_cancel(source);
+    dispatch_release(source);
+  } else if (oldFd >= 0) {
+    close(oldFd);
+  }
+}
+
+- (void)readControlFd:(int)readFd generation:(NSUInteger)generation {
+  if (fd != readFd || [self currentGeneration] != generation) return;
   char bytes[64];
-  while (fd >= 0) {
-    ssize_t n = read(fd, bytes, sizeof(bytes));
+  while (fd == readFd) {
+    ssize_t n = read(readFd, bytes, sizeof(bytes));
     if (n > 0) {
-      for (ssize_t i = 0; i < n; ++i) [self handleControlByte:bytes[i]];
+      for (ssize_t i = 0; i < n; ++i)
+        [self handleControlByte:bytes[i] generation:generation];
       continue;
     }
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
     dispatch_async(dispatch_get_main_queue(), ^{
-      [self handleDisconnect];
+      if (generation == [self currentGeneration]) [self handleDisconnect];
     });
     return;
   }
 }
 
 - (void)handleDisconnect {
-  [self closeFd];
-  [self setObserving:NO];
   enabled = NO;
-  [lastPacket release];
-  lastPacket = nil;
+  [self setObserving:NO];
+  [self closeFd];
   [self scheduleRetry];
 }
 
-- (void)handleControlByte:(char)value {
+- (void)handleControlByte:(char)value generation:(NSUInteger)generation {
   if (value == '1') {
     dispatch_async(dispatch_get_main_queue(), ^{
-      if (fd < 0) return;
+      if (generation != [self currentGeneration]) return;
       enabled = YES;
       // A new Android consumer must receive a complete snapshot even if the packet bytes are
-      // unchanged from the previous generation.
-      [lastPacket release];
-      lastPacket = nil;
+      // unchanged from the previous generation. The IO queue owns lastPacket; closing the old
+      // connection clears its deduplication cache.
       [self setObserving:YES];
       [self publish];
     });
   } else if (value == '0') {
     dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation != [self currentGeneration]) return;
       enabled = NO;
       [self setObserving:NO];
       [self publishCleared];
@@ -270,8 +303,17 @@ static NSData *limited_utf8(NSString *value, NSUInteger maxBytes, uint32_t *leng
   return packet;
 }
 
-- (void)writePacket:(NSData *)packet {
-  if (fd < 0 || [packet isEqualToData:lastPacket]) return;
+- (void)enqueuePacket:(NSData *)packet {
+  if (!packet) return;
+  NSUInteger generation = [self currentGeneration];
+  dispatch_async(ioQueue, ^{
+    [self writePacket:packet generation:generation];
+  });
+}
+
+- (void)writePacket:(NSData *)packet generation:(NSUInteger)generation {
+  if (generation != [self currentGeneration] || fd < 0 ||
+      [packet isEqualToData:lastPacket]) return;
   const uint8_t *bytes = packet.bytes;
   NSUInteger remaining = packet.length;
   while (remaining > 0) {
@@ -282,9 +324,14 @@ static NSData *limited_utf8(NSString *value, NSUInteger maxBytes, uint32_t *leng
     } else if (written < 0 && errno == EINTR) {
       continue;
     } else {
-      // EAGAIN/EPIPE: the kernel relay is absent or slow. Close and reconnect; never block
-      // iOS's media notification thread.
-      [self handleDisconnect];
+      // EAGAIN/EPIPE: the kernel relay is absent or slow. Tear this generation down on the
+      // serial IO queue and reconnect; never block iOS's media notification thread.
+      [self closeConnectionOnIO];
+      dispatch_async(dispatch_get_main_queue(), ^{
+        enabled = NO;
+        [self setObserving:NO];
+      });
+      [self scheduleRetry];
       return;
     }
   }
@@ -293,7 +340,7 @@ static NSData *limited_utf8(NSString *value, NSUInteger maxBytes, uint32_t *leng
 }
 
 - (void)publish {
-  if (!enabled || !observing || fd < 0) return;
+  if (!enabled || !observing) return;
   @autoreleasepool {
     NSString *title = nil;
     NSString *artist = nil;
@@ -336,12 +383,11 @@ static NSData *limited_utf8(NSString *value, NSUInteger maxBytes, uint32_t *leng
                                      album:album
                                    artwork:artwork
                                    playing:playing];
-    [self writePacket:packet];
+    [self enqueuePacket:packet];
   }
 }
 
 - (void)publishCleared {
-  if (fd < 0) return;
   @autoreleasepool {
     NSData *packet = [self packetWithKnown:NO
                                      title:nil
@@ -349,7 +395,7 @@ static NSData *limited_utf8(NSString *value, NSUInteger maxBytes, uint32_t *leng
                                      album:nil
                                    artwork:nil
                                    playing:NO];
-    [self writePacket:packet];
+    [self enqueuePacket:packet];
   }
 }
 

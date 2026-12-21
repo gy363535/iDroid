@@ -142,12 +142,13 @@ final class PlaybackController implements PlaybackRepository.Listener {
     private void postNotification() {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) return;
         Notification.Action previous = action(android.R.drawable.ic_media_previous,
-                R.string.media_action_previous, PanelLink.USAGE_PREVIOUS);
+                R.string.media_action_previous, PlaybackCommands.HID_PREVIOUS);
+        int playPauseUsage = PlaybackCommands.displayedPlayPauseKey(current.known, current.playing);
         Notification.Action playPause = action(current.playing
                         ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                R.string.media_action_play_pause, PanelLink.USAGE_PLAY_PAUSE);
+                R.string.media_action_play_pause, playPauseUsage);
         Notification.Action next = action(android.R.drawable.ic_media_next,
-                R.string.media_action_next, PanelLink.USAGE_NEXT);
+                R.string.media_action_next, PlaybackCommands.HID_NEXT);
 
         String title = current.known ? current.displayTitle() : app.getString(R.string.media_widget_empty);
         String text = current.known ? current.displaySubtitle()
@@ -169,12 +170,8 @@ final class PlaybackController implements PlaybackRepository.Listener {
     }
 
     private void sendTransport(PlaybackCommands.Transport transport) {
-        switch (transport) {
-            case PLAY: MediaCommander.key(app, PanelLink.USAGE_PLAY); break;
-            case PAUSE: MediaCommander.key(app, PanelLink.USAGE_PAUSE); break;
-            case PLAY_PAUSE: MediaCommander.key(app, PanelLink.USAGE_PLAY_PAUSE); break;
-            default: break;
-        }
+        int usage = PlaybackCommands.keyUsage(transport);
+        if (usage != 0) MediaCommander.key(app, usage);
     }
 
     private Notification.Action action(int icon, int label, int usage) {

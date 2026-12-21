@@ -308,7 +308,7 @@ final class AudioLink {
 
     /** Whether the user opted in to system audio effects (normal mixer) for guest audio. */
     private boolean systemAudioEffects() {
-        if (app == null || Device.current(app) != Device.PHONE) return false;
+        if (app == null || !Device.current(app).ios()) return false;
         android.content.SharedPreferences p = app.getSharedPreferences("panel", 0);
         // The new master switch owns background playback. An untouched legacy install may
         // still have only the old foreground mixer preference; preserve that path until the

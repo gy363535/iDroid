@@ -6,7 +6,33 @@ package dev.idroid.panel;
 final class PlaybackCommands {
     enum Transport { NONE, PLAY, PAUSE, PLAY_PAUSE, NEXT, PREVIOUS }
 
+    // Consumer-page HID usages used by PanelLink's control records. Kept here so host tests
+    // can verify the command selected by a visible widget/notification state.
+    static final int HID_PLAY = 0xB0;
+    static final int HID_PAUSE = 0xB1;
+    static final int HID_NEXT = 0xB5;
+    static final int HID_PREVIOUS = 0xB6;
+    static final int HID_PLAY_PAUSE = 0xCD;
+
     private PlaybackCommands() { }
+
+    /** HID usage for a transport decision; 0 means no key should be sent. */
+    static int keyUsage(Transport transport) {
+        if (transport == null) return 0;
+        switch (transport) {
+            case PLAY: return HID_PLAY;
+            case PAUSE: return HID_PAUSE;
+            case PLAY_PAUSE: return HID_PLAY_PAUSE;
+            case NEXT: return HID_NEXT;
+            case PREVIOUS: return HID_PREVIOUS;
+            default: return 0;
+        }
+    }
+
+    /** Command for a visible play/pause button whose icon follows {@code playing}. */
+    static int displayedPlayPauseKey(boolean known, boolean playing) {
+        return keyUsage(toggle(known, playing));
+    }
 
     /**
      * An explicit play request is idempotent. A known-playing system player must not receive a

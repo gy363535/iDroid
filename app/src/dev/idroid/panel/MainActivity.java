@@ -1199,7 +1199,9 @@ public final class MainActivity extends Activity {
                     runOnUiThread(() -> showBootFailure(startLink, state, gpu));
                     return;
                 }
-                BackgroundService.start(app);
+                Device bootedDevice = Device.current(app);
+                int bootedGeneration = Kernel.generation();
+                BackgroundService.start(app, bootedDevice, bootedGeneration);
                 // Publish the reader only after boot succeeded, under the same lock that
                 // switchTo/guestEnded use. A stale reader stopped by an old guest can no
                 // longer be handed to this one, and a guest ending waits for this block.

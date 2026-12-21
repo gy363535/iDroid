@@ -27,15 +27,27 @@ public final class BackgroundService extends Service {
     private static final String CHANNEL = "running";
     private static final int NOTIFICATION = 2;
 
+    private static final String EXTRA_GENERATION = "guest_generation";
+    private static final String EXTRA_DEVICE = "guest_device";
+
     private static volatile BackgroundService running;
 
     // Android's ring/silent switch is iOS's ring/silent toggle. Observe it from the service
     // so it keeps following the guest while the panel Activity is in the background.
     private android.content.BroadcastReceiver ringerMode;
+    private int ownedGeneration = -1;
+    private Device ownedDevice;
 
     static void start(Context c) {
+        start(c, Device.current(c), Kernel.generation());
+    }
+
+    static void start(Context c, Device device, int generation) {
+        Intent intent = new Intent(c.getApplicationContext(), BackgroundService.class)
+                .putExtra(EXTRA_DEVICE, device == null ? "" : device.name())
+                .putExtra(EXTRA_GENERATION, generation);
         try {
-            c.startForegroundService(new Intent(c, BackgroundService.class));
+            c.startForegroundService(intent);
         } catch (RuntimeException e) {  // ForegroundServiceStartNotAllowedException, and the like
             Log.w("iDroid", "cannot keep iOS running in the background", e);
         }
@@ -67,7 +79,8 @@ public final class BackgroundService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         running = this;
-        CharSequence title = Device.current(this).words(getString(R.string.running_title));
+        Device currentDevice = Device.current(this);
+        CharSequence title = currentDevice.words(getString(R.string.running_title));
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.running_channel),
                 NotificationManager.IMPORTANCE_LOW));  // (MIN makes the system add a louder notice)
@@ -86,25 +99,52 @@ public final class BackgroundService extends Service {
             // active media-playback FGS type for that guest. Phone/tablet guests use the type
             // while the boot service keeps their process and audio alive.
             int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
-            if (Device.current(this) != Device.WATCH)
+            if (currentDevice != Device.WATCH)
                 type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
             startForeground(NOTIFICATION, n, type);
         } else {
             startForeground(NOTIFICATION, n);
         }
-        if (OneTouchAudio.backgroundEnabled(this)) {
-            // The boot worker can lose its Activity generation when HOME is pressed before
-            // RUNNING. The service follows the guest, so it owns the background media channels
-            // once boot succeeds; AudioLink/Ringer starts are idempotent with the foreground path.
-            if (Device.current(this) != Device.WATCH) {
-                AudioLink reader = AudioLink.obtain(this, AudioLink.socketPath(this));
-                reader.start(this, AudioLink.socketPath(this));
-                AudioLink.effectsChanged();
+
+        int requestedGeneration = intent == null ? -1 : intent.getIntExtra(EXTRA_GENERATION, -1);
+        String requestedName = intent == null ? "" : intent.getStringExtra(EXTRA_DEVICE);
+        Device requestedDevice = null;
+        if (requestedName != null && !requestedName.isEmpty()) {
+            try { requestedDevice = Device.valueOf(requestedName); }
+            catch (IllegalArgumentException ignored) { }
+        }
+
+        // startForegroundService is asynchronous. A guest switch/exit can finish before this
+        // main-thread command runs. Validate under the same Kernel lock used by switchTo() so a
+        // stale request never reconnects sockets for a dead or replaced generation.
+        synchronized (Kernel.class) {
+            boolean valid = requestedDevice != null
+                    && requestedDevice == currentDevice
+                    && requestedGeneration >= 0
+                    && requestedGeneration == Kernel.generation()
+                    && Kernel.guestAlive();
+            if (!valid) {
+                if (running == this) running = null;
+                stopForeground(STOP_FOREGROUND_REMOVE);
+                stopSelfResult(startId);
+                return START_NOT_STICKY;
             }
-            if (Device.current(this).ios()) {
-                RingerLink.start(this);
-                PlaybackController.start(this);
-                NowPlayingLink.start(this);
+            ownedGeneration = requestedGeneration;
+            ownedDevice = requestedDevice;
+            if (OneTouchAudio.backgroundEnabled(this)) {
+                // The boot worker can lose its Activity generation when HOME is pressed before
+                // RUNNING. The service follows the guest, so it owns background media channels
+                // once boot succeeds; starts are idempotent with the foreground path.
+                if (currentDevice != Device.WATCH) {
+                    AudioLink reader = AudioLink.obtain(this, AudioLink.socketPath(this));
+                    reader.start(this, AudioLink.socketPath(this));
+                    AudioLink.effectsChanged();
+                }
+                if (currentDevice.ios()) {
+                    RingerLink.start(this);
+                    PlaybackController.start(this);
+                    NowPlayingLink.start(this);
+                }
             }
         }
         // Not restarted by the system: a new process has no system running until a boot.
@@ -174,6 +214,13 @@ public final class BackgroundService extends Service {
         }
         PlaybackController.stopLive();
         NowPlayingLink.stopLive();
+        // Kernel's terminal/switch paths normally retire these first. If this service owned
+        // the current generation (or no replacement guest is alive), make destruction a final
+        // cleanup too; never tear down links belonging to a newer generation.
+        if (ownedGeneration == Kernel.generation() || !Kernel.guestAlive()) {
+            AudioLink.stopLive();
+            RingerLink.stopLive();
+        }
         if (running == this) running = null;
         super.onDestroy();
     }

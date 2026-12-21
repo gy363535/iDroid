@@ -48,14 +48,16 @@ public final class MediaWidgetProvider extends AppWidgetProvider {
         } else {
             views.setImageViewResource(R.id.media_art, R.drawable.ic_launcher_monochrome);
         }
+        boolean known = state != null && state.known;
+        boolean playing = state != null && state.playing;
         views.setImageViewResource(R.id.media_play_pause,
-                state != null && state.playing
-                        ? android.R.drawable.ic_media_pause
-                        : android.R.drawable.ic_media_play);
-        views.setOnClickPendingIntent(R.id.media_previous, keyIntent(context, PanelLink.USAGE_PREVIOUS));
-        views.setOnClickPendingIntent(R.id.media_play_pause,
-                keyIntent(context, PanelLink.USAGE_PLAY_PAUSE));
-        views.setOnClickPendingIntent(R.id.media_next, keyIntent(context, PanelLink.USAGE_NEXT));
+                playing ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play);
+        int playPauseUsage = PlaybackCommands.displayedPlayPauseKey(known, playing);
+        views.setOnClickPendingIntent(R.id.media_previous,
+                keyIntent(context, PlaybackCommands.HID_PREVIOUS));
+        views.setOnClickPendingIntent(R.id.media_play_pause, keyIntent(context, playPauseUsage));
+        views.setOnClickPendingIntent(R.id.media_next,
+                keyIntent(context, PlaybackCommands.HID_NEXT));
         return views;
     }
 
