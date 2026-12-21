@@ -1113,9 +1113,15 @@ public final class SettingsActivity extends Activity {
                 indexSetting(R.string.mic_input,
                         "microphone audio input 麦克风 录音 语音", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
-                indexSetting(R.string.settings_audio_effects,
-                        "audio effects sound equalizer 音效 声音 均衡器", Page.HARDWARE,
-                        R.drawable.ic_ui_home_hardware, blue);
+                indexSetting(R.string.settings_background_audio,
+                        "audio effects sound equalizer background listen playback media "
+                                + "dolby atmos 音效 声音 均衡器 后台 听歌 播放 播控 杜比 全景声",
+                        Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
+                if (OneTouchAudio.backgroundEnabled(this)) {
+                    indexSetting(R.string.settings_media_widget,
+                            "home screen widget now playing media controls 桌面 组件 小部件 播控",
+                            Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
+                }
             }
             if (ios) {
                 indexSetting(R.string.settings_privilege,
@@ -1680,14 +1686,51 @@ public final class SettingsActivity extends Activity {
                         MicLink.toggle(this, checked);
                         button.post(this::render);
                     });
-            boolean on = prefs.getBoolean(MainActivity.AUDIO_EFFECTS, false);
-            ui.switchRow(g, getString(R.string.settings_audio_effects),
-                    getString(on ? R.string.settings_audio_effects_on
-                            : R.string.settings_audio_effects_off), on,
+            android.content.SharedPreferences panelPrefs =
+                    getSharedPreferences(OneTouchAudio.PREFS, MODE_PRIVATE);
+            boolean oneTouchOn = OneTouchAudio.backgroundEnabled(this);
+            boolean legacyForegroundEffects = !oneTouchOn
+                    && panelPrefs.getBoolean(MainActivity.AUDIO_EFFECTS, false);
+            int backgroundDetail = oneTouchOn ? R.string.settings_background_audio_on
+                    : legacyForegroundEffects ? R.string.settings_background_audio_legacy
+                    : R.string.settings_background_audio_off;
+            ui.switchRow(g, getString(R.string.settings_background_audio),
+                    getString(backgroundDetail), oneTouchOn,
                     (button, checked) -> {
-                        prefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
+                        OneTouchAudio.setBackgroundEnabled(this, checked);
+                        // The single master switch also owns the mixer/effect path. Writing the
+                        // legacy key keeps AudioLink's existing preference read path compatible.
+                        panelPrefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
+                        if (checked) {
+                            if (BackgroundService.isRunning() && Device.current(this) != Device.WATCH) {
+                                AudioLink reader = AudioLink.obtain(getApplicationContext(),
+                                        AudioLink.socketPath(this));
+                                reader.start(getApplicationContext(), AudioLink.socketPath(this));
+                                AudioLink.effectsChanged();
+                                NowPlayingLink.start(this);
+                                PlaybackController.start(this);
+                            }
+                        } else {
+                            NowPlayingLink.stopLive();
+                            PlaybackController.stopLive();
+                            // Settings runs in its own task. In split screen or PiP the panel
+                            // Activity can still be started and visible while this page is on
+                            // top. Keep the shared foreground reader and rebuild it with the
+                            // low-latency path; retire it only when no panel owns playback.
+                            if (AudioLink.hasStartedPanel()) {
+                                AudioLink.effectsChanged();
+                            } else {
+                                AudioLink.stopLive();
+                            }
+                        }
+                        MediaWidgetProvider.refresh(this);
                         button.post(this::render);
                     });
+            if (oneTouchOn) {
+                row(g, getString(R.string.settings_media_widget),
+                        getString(R.string.settings_media_widget_detail),
+                        v -> requestMediaWidgetPin());
+            }
         }
         if (Device.current(this).ios()) {
             LinearLayout priv = group(null);
@@ -1700,6 +1743,21 @@ public final class SettingsActivity extends Activity {
                     v -> appPermissions());
         if (Build.VERSION.SDK_INT >= 37) {
             lanDetail = row(g, getString(R.string.net_lan), getString(lanSummary()), v -> manageLan());
+        }
+    }
+
+    private void requestMediaWidgetPin() {
+        try {
+            android.appwidget.AppWidgetManager manager =
+                    getSystemService(android.appwidget.AppWidgetManager.class);
+            if (manager == null || !manager.isRequestPinAppWidgetSupported()) return;
+            // A manual retry must not clear the one-shot automatic-prompt marker.
+            android.content.ComponentName provider =
+                    new android.content.ComponentName(this, MediaWidgetProvider.class);
+            manager.requestPinAppWidget(provider, null, null);
+        } catch (RuntimeException ignored) {
+            // The launcher may not support pinned-widget requests; the widget remains available
+            // from Android's normal widget picker.
         }
     }
 
