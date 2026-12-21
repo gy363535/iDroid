@@ -90,6 +90,7 @@ constexpr uint32_t kWheelMagic = 0x52434449;  // 'IDCR'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kTimeSampleMagic = 0x53544449;  // 'IDTS'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
+constexpr uint32_t kControlOnlyMagic = 0x4c434449;  // 'IDCL': state-only panel connection
 constexpr uint32_t kCursorOptInMagic = 0x55434449;  // 'IDCU'
 constexpr uint32_t kColorMatrixMagic = 0x58434449;  // 'IDCX': then 9 floats, row-major, linear light
 constexpr uint32_t kColorOptInMagic = 0x4f434449;   // 'IDCO'
@@ -175,6 +176,8 @@ struct PanelClient {
   bool gone = false;  // its connection ended (under g_lock)
   bool sample_clock = false;  // a client on another clock asked for a time sample
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
+  bool mode_known = false;  // first record classified this connection as display or control
+  bool control_only = false;  // 'IDCL': accept input, but never scan or send a picture
   bool wants_cursor = false;  // opted into 'IDCB'/'IDCP' via 'IDCU' (under g_lock)
   bool wants_color = false;  // opted into 'IDCX' via 'IDCO' (under g_lock)
 };
@@ -235,10 +238,24 @@ void* touch_main(void* arg) {
   };
   uint64_t at = 0;  // when the client's touches happened, as it last said
   float pen_pressure = 0.f, pen_altitude = 0.f, pen_azimuth = 0.f;
+  bool mode_classified = false;
   while (const uint8_t* pkt = reader.next(receive)) {
     uint32_t magic, w[4];
     memcpy(&magic, pkt, 4);
     memcpy(w, pkt + 4, 16);
+    if (!mode_classified) {
+      mode_classified = true;
+      const bool control = magic == kControlOnlyMagic && w[0] == 1;
+      pthread_mutex_lock(&g_lock);
+      client->mode_known = true;
+      if (control) {
+        client->control_only = true;
+        client->host_shown = false;
+      }
+      pthread_cond_broadcast(&g_cond);
+      pthread_mutex_unlock(&g_lock);
+      if (control) continue;
+    }
     DeviceInfo device;
     Input in{};
     in.source = fd;
@@ -530,6 +547,14 @@ void* serve_client(void* arg) {
     pthread_mutex_lock(&g_lock);
     while (true) {
       gone = client.gone;
+      if (gone) break;
+      // Before the first record classifies the socket, do not scan or send an initial frame.
+      // A control-only client remains parked here for its whole lifetime: it sends HID state
+      // but never receives display, cursor, sensor, pad or LED updates.
+      if (!client.mode_known || client.control_only) {
+        pthread_cond_wait(&g_cond, &g_lock);
+        continue;
+      }
       power_changed = !gone && (sent_power != g_power || sent_brightness != g_brightness);
       sensor = (gone || power_changed) ? 0 : sensor_changed();
       cursor_img = !gone && !power_changed && !sensor && client.wants_cursor &&
@@ -775,8 +800,6 @@ void* listen_main(void*) {
 
 constexpr uint32_t kBatteryMagic = 0x54424449;   // 'IDBT'
 constexpr uint32_t kLocationMagic = 0x434c4449;  // 'IDLC' (kernel/sensors.h)
-// 'IDKY' is the same 20-byte HID key record used by the panel link. The battery/telemetry
-// socket has no display stream, making it suitable for background state-only controls.
 std::mutex g_battery_fds_lock;
 int g_battery_listener = -1;
 int g_battery_client = -1;
@@ -831,7 +854,6 @@ void* battery_main(void*) {
         if (need == 4) {
           if (magic == kBatteryMagic) need += sizeof(battery::Report);
           else if (magic == kLocationMagic) need += sizeof(sensors::Report);
-          else if (magic == kKeyMagic) need += 4 * sizeof(uint32_t);
           else break;
           continue;
         }
@@ -841,22 +863,10 @@ void* battery_main(void*) {
           battery::Report reading;
           memcpy(&reading, record + 4, sizeof reading);
           if (valid_battery_report(reading)) battery::report(reading);
-        } else if (magic == kLocationMagic) {
+        } else {
           sensors::Report report;
           memcpy(&report, record + 4, sizeof report);
           sensors::report_location(report);
-        } else if (magic == kKeyMagic) {
-          uint32_t w[4];
-          memcpy(w, record + 4, sizeof w);
-          // Accept only the ring/silent consumer-page switch on this frame-free link.
-          if (w[0] == 0x0B && w[1] == 0x2E && (w[2] == 0 || w[2] == 1) && w[3] == 0) {
-            Input event{};
-            event.kind = Input::kKey;
-            event.a = w[0] << 16 | (w[1] & 0xffff);
-            event.b = w[2];
-            event.source = fd;
-            if (InputSink sink = g_sink.load()) sink(event);
-          }
         }
       }
     }
