@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 package dev.idroid.panel;
 
 /** Pure transport-command decisions for the Android MediaSession and widget paths. */
