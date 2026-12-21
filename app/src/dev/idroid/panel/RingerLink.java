@@ -12,152 +12,224 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Owns the background ring/silent control channel for an iPhone/iPad guest.
  *
- * <p>The connection uses the panel Unix socket in explicit control-only mode. The guest's
- * panel server classifies the first record and never scans or sends a framebuffer to this
- * client; input records still reach the HID owner. A blocked read detects EOF and triggers a
- * reconnect, so there is no periodic timeout wakeup.
+ * <p>The dedicated kernel socket accepts only the ringer HID record and never serves display
+ * frames. Broadcasts merely update volatile state and enqueue a write on this link's writer
+ * thread, so Android's main thread never performs socket I/O. A blocked read detects EOF and
+ * triggers reconnect; an explicit panel reconnect wakes the reconnect backoff immediately.
  */
 final class RingerLink {
     private static final String TAG = "iDroidRinger";
-    private static final int CONTROL = 0x4c434449;  // 'IDCL'
     private static final int KEY = 0x594b4449;      // 'IDKY'
     private static final int HID_USAGE_PAGE = 0x0B;
     private static final int RINGER_USAGE = 0x2E;
+    private static final Object WRITE_DIRTY = new Object();
 
     private static RingerLink live;  // guarded by RingerLink.class
 
     private final Context app;
     private final File socketPath;
     private final Object writeLock = new Object();
+    private final Object reconnectLock = new Object();
+    private final LinkedBlockingQueue<Object> writeEvents = new LinkedBlockingQueue<>();
+    private final AtomicBoolean writeQueued = new AtomicBoolean();
+
     private volatile boolean running = true;
     private volatile boolean currentRing;
     private volatile boolean hasCurrent;
-    private Thread worker;
-    private HostSocket socket;
-    private OutputStream output;
+    private volatile HostSocket socket;
+    private volatile OutputStream output;
+    private Thread connectorThread;
+    private Thread writerThread;
+    private long reconnectGeneration;
 
     private RingerLink(Context app) {
         this.app = app.getApplicationContext();
-        this.socketPath = PanelLink.socketPath(this.app);
+        this.socketPath = socketPath(app);
     }
 
-    /** Publish the single channel and atomically seed the mode read after publication. */
+    static File socketPath(Context context) {
+        return new File(Kernel.home(context), "ringer.sock");
+    }
+
+    /** Publish the single channel and atomically seed the mode before broadcasts can update it. */
     static synchronized void start(Context app) {
         if (app == null) return;
         if (live == null) {
-            live = new RingerLink(app);
-            live.worker = new Thread(live::run, "ringer-link");
-            live.worker.setDaemon(true);
-            live.worker.start();
+            RingerLink link = new RingerLink(app);
+            link.seedCurrentMode();
+            live = link;
+            link.startThreads();
+        } else if (!live.hasCurrent) {
+            live.seedCurrentMode();
         }
-
-        // Reading after live publication closes the start/broadcast race: a broadcast that
-        // arrives first marks its value current, and this stale initial read cannot overwrite it.
-        if (!live.hasCurrent) {
-            AudioManager audio =
-                    (AudioManager) live.app.getSystemService(Context.AUDIO_SERVICE);
-            live.currentRing = audio == null
-                    || audio.getRingerMode() == AudioManager.RINGER_MODE_NORMAL;
-            live.hasCurrent = true;
-        }
-        live.sendLatest();
+        live.scheduleWrite();
     }
 
-    /** A ring-mode broadcast only updates a channel owned by a live iOS boot. */
-    static synchronized void updateIfActive(boolean ring) {
-        if (live == null) return;
-        live.currentRing = ring;
-        live.hasCurrent = true;
-        live.sendLatest();
+    /** A ring-mode broadcast only updates state owned by a live iOS boot. */
+    static void updateIfActive(boolean ring) {
+        RingerLink link;
+        synchronized (RingerLink.class) {
+            link = live;
+            if (link == null) return;
+            link.currentRing = ring;
+            link.hasCurrent = true;
+        }
+        link.scheduleWrite();
     }
 
-    /** Panel reconnection asks the control socket to replay its latest state if connected. */
-    static synchronized void refreshIfActive() {
-        if (live != null && live.hasCurrent) live.sendLatest();
+    /** Panel reconnection asks the control channel to replay its latest state and reconnect now. */
+    static void refreshIfActive() {
+        RingerLink link;
+        synchronized (RingerLink.class) {
+            link = live;
+            if (link == null || !link.hasCurrent) return;
+        }
+        link.scheduleWrite();
+        link.wakeReconnect();
     }
 
     /** The guest ended or changed device: retire the logical channel and its socket. */
-    static synchronized void stopLive() {
-        RingerLink link = live;
-        live = null;
+    static void stopLive() {
+        RingerLink link;
+        synchronized (RingerLink.class) {
+            link = live;
+            live = null;
+        }
         if (link == null) return;
         link.running = false;
-        HostSocket s = link.socket;
-        if (s != null) {
-            try { s.close(); } catch (IOException ignored) { }
-        }
-        if (link.worker != null) link.worker.interrupt();
+        link.wakeReconnect();
+        link.closeSocket();
+        if (link.writerThread != null) link.writerThread.interrupt();
+        if (link.connectorThread != null) link.connectorThread.interrupt();
     }
 
-    private void run() {
+    private void startThreads() {
+        writerThread = new Thread(this::writeLoop, "ringer-write");
+        writerThread.setDaemon(true);
+        connectorThread = new Thread(this::connectLoop, "ringer-link");
+        connectorThread.setDaemon(true);
+        writerThread.start();
+        connectorThread.start();
+    }
+
+    private void seedCurrentMode() {
+        AudioManager audio = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+        currentRing = audio == null || audio.getRingerMode() == AudioManager.RINGER_MODE_NORMAL;
+        hasCurrent = true;
+    }
+
+    private void connectLoop() {
         long backoffMs = 250;
         while (running) {
-            HostSocket s = null;
+            HostSocket connected = null;
             try {
-                s = HostSocket.connect(socketPath);
-                socket = s;
-                output = s.getOutputStream();
+                connected = HostSocket.connect(socketPath);
+                InputStream input = connected.getInputStream();
                 synchronized (writeLock) {
-                    writeFrameLocked(controlFrame());
-                    if (hasCurrent) writeFrameLocked(ringerFrame(currentRing));
+                    socket = connected;
+                    output = connected.getOutputStream();
                 }
+                scheduleWrite();
                 backoffMs = 250;
                 Log.i(TAG, "ringer control connected ring=" + currentRing);
 
-                // Control mode sends no server data; blocked read returns only at EOF/error/stop.
-                InputStream input = s.getInputStream();
-                byte[] discard = new byte[64];
-                while (running && input.read(discard) >= 0) {
-                    // No display protocol is expected. Ignore any future non-frame control ACK.
+                // The dedicated server sends no protocol data. Blocking read returns at EOF/error.
+                byte[] ignored = new byte[64];
+                while (running && input.read(ignored) >= 0) {
+                    // No server records are defined on this socket.
                 }
             } catch (IOException e) {
                 if (running) Log.i(TAG, "ringer control unavailable: " + e.getMessage());
             } finally {
-                output = null;
-                socket = null;
-                if (s != null) {
-                    try { s.close(); } catch (IOException ignored) { }
+                synchronized (writeLock) {
+                    if (socket == connected) {
+                        socket = null;
+                        output = null;
+                    }
                 }
+                closeQuietly(connected);
             }
             if (!running) break;
+
+            final long generation;
+            final long delay = backoffMs;
+            synchronized (reconnectLock) {
+                generation = reconnectGeneration;
+                try {
+                    reconnectLock.wait(delay);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                if (!running) break;
+                if (reconnectGeneration != generation) backoffMs = 250;
+                else backoffMs = Math.min(5000, backoffMs * 2);
+            }
+        }
+    }
+
+    private void writeLoop() {
+        while (running) {
             try {
-                Thread.sleep(backoffMs);
-                backoffMs = Math.min(5000, backoffMs * 2);
+                writeEvents.take();
             } catch (InterruptedException e) {
+                if (!running) break;
                 Thread.currentThread().interrupt();
-                break;
+                continue;
+            }
+            writeQueued.set(false);
+            if (!hasCurrent) continue;
+
+            final boolean ring = currentRing;
+            final OutputStream out = output;
+            if (out == null) continue;
+            try {
+                synchronized (writeLock) {
+                    if (out == output) {
+                        out.write(ringerFrame(ring));
+                        out.flush();
+                    }
+                }
+                // A broadcast can land while this frame is being written. Its schedule may have
+                // been coalesced before the volatile value changed, so recheck after the write.
+                if (running && currentRing != ring) scheduleWrite();
+            } catch (IOException e) {
+                Log.i(TAG, "ringer write failed, closing for reconnect: " + e.getMessage());
+                closeSocket();
             }
         }
     }
 
-    private void sendLatest() {
-        if (!hasCurrent || output == null) return;
+    private void scheduleWrite() {
+        if (!running || !hasCurrent) return;
+        if (writeQueued.compareAndSet(false, true)) writeEvents.offer(WRITE_DIRTY);
+    }
+
+    private void wakeReconnect() {
+        synchronized (reconnectLock) {
+            ++reconnectGeneration;
+            reconnectLock.notifyAll();
+        }
+    }
+
+    private void closeSocket() {
+        HostSocket current = socket;
+        output = null;
+        socket = null;
+        closeQuietly(current);
+    }
+
+    private static void closeQuietly(HostSocket socket) {
+        if (socket == null) return;
         try {
-            synchronized (writeLock) {
-                writeFrameLocked(ringerFrame(currentRing));
-            }
-        } catch (IOException e) {
-            Log.i(TAG, "ringer write failed, closing for reconnect: " + e.getMessage());
-            HostSocket s = socket;
-            if (s != null) {
-                try { s.close(); } catch (IOException ignored) { }
-            }
+            socket.close();
+        } catch (IOException ignored) {
         }
-    }
-
-    private void writeFrameLocked(byte[] frame) throws IOException {
-        OutputStream out = output;
-        if (out == null) throw new IOException("not connected");
-        out.write(frame);
-        out.flush();
-    }
-
-    private static byte[] controlFrame() {
-        return frame(CONTROL, 1, 0, 0, 0);
     }
 
     private static byte[] ringerFrame(boolean ring) {

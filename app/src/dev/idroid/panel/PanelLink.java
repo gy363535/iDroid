@@ -425,10 +425,9 @@ final class PanelLink {
                     packet(CURSOR_OPT_IN).putInt(1).putInt(0).putInt(0).putInt(0);
                     packet(COLOR_OPT_IN).putInt(1).putInt(0).putInt(0).putInt(0);
                 }
-                // The ring/silent switch is sent by RingerLink on its single ordered
-                // control connection. A panel reconnect can mean the guest control service
-                // restarted, so ask that channel to refresh its latest value rather than
-                // writing a stale default on this picture connection.
+                // The ring/silent switch uses RingerLink's dedicated ordered control socket.
+                // A panel reconnect can coincide with a guest HID-service restart, so ask that
+                // channel to replay its latest value and leave backoff immediately if disconnected.
                 RingerLink.refreshIfActive();
                 sensors.seedHostOrientation();
                 keyboard.connected();

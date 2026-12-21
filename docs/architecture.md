@@ -338,11 +338,13 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   haptic-sync timing.
 - **Ring/silent state (`RingerLink.java`).** After an iPhone/iPad boot, the process publishes one
   logical control channel and atomically seeds Android's current mode. Activity and
-  background-service broadcasts only update that live channel. The connection sends an `IDCL`
-  control-only handshake followed by the 20-byte HID switch record; ikernel classifies it before
-  the first frame scan and parks its display writer, so it receives no pictures and does not act
-  as a visible panel client. A blocked read detects EOF and reconnects without a polling timeout,
-  replaying the current position; guest end and device switch close the channel.
+  background-service broadcasts only update volatile state and enqueue writes on a background
+  writer thread. The channel connects to a dedicated `ringer.sock` (`--ringer-socket`) served by
+  the same HID-owning guest process as the panel; it carries only the 20-byte `IDKY` ringer
+  record and has no display writer, so background synchronization cannot trigger frame scans
+  or act as a visible panel client. A blocked read detects EOF and reconnects with backoff,
+  panel reconnection wakes a sleeping retry and replays the current position, and guest end or
+  device switch closes the channel.
 - **Haptics (`HapticLink.java`).** iOS synthesizes its haptics as a waveform and plays it on an
   audio device with the UID `Actuator`, which the speaker's driver has too (`guest/audio`). The
   driver opens `/dev/idroid-haptic` while iOS runs that device, and `ikernel` connects it to

@@ -50,6 +50,7 @@ static pid_t g_audio_owner = 0;  // the process that opened the speaker (audiomx
 int g_port = kDefaultPort;
 const char* g_panel_socket = nullptr;
 const char* g_audio_socket = nullptr;
+const char* g_ringer_socket = nullptr;
 DeviceInfo boot_keyboards[kKeyboards], boot_mice[kMice], boot_gamepads[kGamepads];
 int g_refresh_hz = 60;
 
@@ -90,7 +91,6 @@ constexpr uint32_t kWheelMagic = 0x52434449;  // 'IDCR'
 constexpr uint32_t kTimeMagic = 0x4d544449;   // 'IDTM'
 constexpr uint32_t kTimeSampleMagic = 0x53544449;  // 'IDTS'
 constexpr uint32_t kNoPicturesMagic = 0x504e4449;  // 'IDNP'
-constexpr uint32_t kControlOnlyMagic = 0x4c434449;  // 'IDCL': state-only panel connection
 constexpr uint32_t kCursorOptInMagic = 0x55434449;  // 'IDCU'
 constexpr uint32_t kColorMatrixMagic = 0x58434449;  // 'IDCX': then 9 floats, row-major, linear light
 constexpr uint32_t kColorOptInMagic = 0x4f434449;   // 'IDCO'
@@ -176,8 +176,6 @@ struct PanelClient {
   bool gone = false;  // its connection ended (under g_lock)
   bool sample_clock = false;  // a client on another clock asked for a time sample
   bool host_shown = true;  // it takes the pictures the GPU's host shows itself too (under g_lock)
-  bool mode_known = false;  // first record classified this connection as display or control
-  bool control_only = false;  // 'IDCL': accept input, but never scan or send a picture
   bool wants_cursor = false;  // opted into 'IDCB'/'IDCP' via 'IDCU' (under g_lock)
   bool wants_color = false;  // opted into 'IDCX' via 'IDCO' (under g_lock)
 };
@@ -238,24 +236,10 @@ void* touch_main(void* arg) {
   };
   uint64_t at = 0;  // when the client's touches happened, as it last said
   float pen_pressure = 0.f, pen_altitude = 0.f, pen_azimuth = 0.f;
-  bool mode_classified = false;
   while (const uint8_t* pkt = reader.next(receive)) {
     uint32_t magic, w[4];
     memcpy(&magic, pkt, 4);
     memcpy(w, pkt + 4, 16);
-    if (!mode_classified) {
-      mode_classified = true;
-      const bool control = magic == kControlOnlyMagic && w[0] == 1;
-      pthread_mutex_lock(&g_lock);
-      client->mode_known = true;
-      if (control) {
-        client->control_only = true;
-        client->host_shown = false;
-      }
-      pthread_cond_broadcast(&g_cond);
-      pthread_mutex_unlock(&g_lock);
-      if (control) continue;
-    }
     DeviceInfo device;
     Input in{};
     in.source = fd;
@@ -548,13 +532,6 @@ void* serve_client(void* arg) {
     while (true) {
       gone = client.gone;
       if (gone) break;
-      // A classified control client is parked for its whole lifetime: it sends HID state but
-      // never receives display, cursor, sensor, pad or LED updates. An unclassified client may
-      // still receive the initial IDPW state below; frame scanning waits for its first record.
-      if (client.control_only) {
-        pthread_cond_wait(&g_cond, &g_lock);
-        continue;
-      }
       power_changed = !gone && (sent_power != g_power || sent_brightness != g_brightness);
       sensor = (gone || power_changed) ? 0 : sensor_changed();
       cursor_img = !gone && !power_changed && !sensor && client.wants_cursor &&
@@ -572,13 +549,6 @@ void* serve_client(void* arg) {
       if (!client.host_shown && g_changes - seen == g_host_changes - seen_host) {
         seen = g_changes;
         seen_host = g_host_changes;
-        continue;
-      }
-      // Display tests and PanelLink can wait for IDPW before their first input packet. Do not
-      // scan the CPU framebuffer merely because that initial power message changed `seen`; the
-      // reader broadcasts once the first record classifies this as a display or control socket.
-      if (!client.mode_known) {
-        pthread_cond_wait(&g_cond, &g_lock);
         continue;
       }
       const uint64_t now = now_us();
@@ -758,11 +728,43 @@ int accept_link(int ls, bool unix_socket) {
   return fd;
 }
 
+// The dedicated ring/silent control socket carries only IDKY switch records. Unlike a panel
+// client it has no display writer, so a background connection cannot trigger frame scans.
+void* ringer_client_main(void* arg) {
+  pthread_setname_np(pthread_self(), "ringer-link");
+  const int fd = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  uint8_t packet[20];
+  size_t have = 0;
+  while (true) {
+    ssize_t r = recv(fd, packet + have, sizeof packet - have, 0);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) break;
+    have += static_cast<size_t>(r);
+    if (have < sizeof packet) continue;
+
+    uint32_t magic, w[4];
+    memcpy(&magic, packet, sizeof magic);
+    memcpy(w, packet + sizeof magic, sizeof w);
+    have = 0;
+    if (magic != kKeyMagic || w[0] != 0x0B || (w[1] & 0xffff) != 0x2E || w[2] > 1 || w[3] != 0) break;
+
+    Input event{};
+    event.kind = Input::kKey;
+    event.a = w[0] << 16 | (w[1] & 0xffff);
+    event.b = w[2];
+    if (InputSink sink = g_sink.load()) sink(event);
+  }
+  close(fd);
+  return nullptr;
+}
+
 void* listen_main(void*) {
   const int ls_unix = g_panel_socket ? listen_unix(g_panel_socket, "panel", 4) : -1;
   if (ls_unix >= 0) logf("ikernel: panel link on %s", g_panel_socket);
+  const int ls_ringer = g_ringer_socket ? listen_unix(g_ringer_socket, "ringer", 2) : -1;
+  if (ls_ringer >= 0) logf("ikernel: ringer link on %s", g_ringer_socket);
   const int ls_tcp = g_port > 0 ? listen_tcp(g_port, 4, "panel") : -1;
-  if (ls_unix < 0 && ls_tcp < 0) return nullptr;
+  if (ls_unix < 0 && ls_tcp < 0 && ls_ringer < 0) return nullptr;
   if (g_shared_sensors) {
     pthread_t watcher;
     if (create_host_thread(&watcher, nullptr, sensor_watch_main, nullptr) == 0)
@@ -772,33 +774,36 @@ void* listen_main(void*) {
     // Watcher startup is independent of g_started: a failed create must retry even
     // after the listener is up, or IDPW never carries a live brightness.
     ensure_brightness_watch();
-    pollfd fds[2] = {{ls_unix, POLLIN, 0}, {ls_tcp, POLLIN, 0}};
+    pollfd fds[3] = {{ls_unix, POLLIN, 0}, {ls_tcp, POLLIN, 0}, {ls_ringer, POLLIN, 0}};
     const int timeout = g_brightness_watch_started.load(std::memory_order_acquire) ? -1 : 1000;
-    if (poll(fds, 2, timeout) < 0) {
+    if (poll(fds, 3, timeout) < 0) {
       if (errno == EINTR) continue;
       break;
     }
-    for (int i = 0; i < 2; ++i) {
-      if (!(fds[i].revents & POLLIN)) continue;
-      int fd = accept_link(fds[i].fd, i == 0);
+    for (int i = 0; i < 3; ++i) {
+      if (fds[i].fd < 0 || !(fds[i].revents & POLLIN)) continue;
+      const bool unix_socket = i != 1;
+      int fd = accept_link(fds[i].fd, unix_socket);
       if (fd < 0) {
         // Out of descriptors or memory: the connection waits rather than the loop spinning.
         if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) usleep(100000);
         continue;
       }
-      ensure_brightness_watch();
       pthread_t thread;
-      const int err = create_host_thread(&thread, nullptr, serve_client,
+      void* (*entry)(void*) = i == 2 ? ringer_client_main : serve_client;
+      const int err = create_host_thread(&thread, nullptr, entry,
                                          reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
       if (err != 0) {
-        logf("ikernel: panel link: cannot start client thread: errno %d", err);
+        logf("ikernel: %s link: cannot start client thread: errno %d", i == 2 ? "ringer" : "panel", err);
         close(fd);
         continue;
       }
+      if (i != 2) ensure_brightness_watch();
       pthread_detach(thread);
     }
   }
   if (ls_unix >= 0) close(ls_unix);
+  if (ls_ringer >= 0) close(ls_ringer);
   if (ls_tcp >= 0) close(ls_tcp);
   return nullptr;
 }

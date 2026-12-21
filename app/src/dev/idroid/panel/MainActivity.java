@@ -1190,9 +1190,9 @@ public final class MainActivity extends Activity {
                     // a socket that never exists after the panel goes away.
                     AudioLink.stopLive();
                 }
-                // Ring/silent synchronization is an iPhone/iPad HID control. It rides the
-                // frame-free telemetry link, starts only after a successful iOS boot, and is
-                // retired for watch/Mac/guest-end paths so it cannot outlive its guest.
+                // Ring/silent synchronization is an iPhone/iPad HID control on its dedicated
+                // frame-free socket. It starts only after a successful iOS boot and is retired
+                // for watch/Mac/guest-end paths so it cannot outlive its guest.
                 if (Device.current(app).ios()) RingerLink.start(app);
                 else RingerLink.stopLive();
             }

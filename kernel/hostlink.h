@@ -99,6 +99,11 @@
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //
+// The ring/silent background channel uses a separate Unix socket (--ringer-socket) served by
+// that same HID owner. Its client writes only the 20-byte phone-button record
+// 'IDKY', HID usage page 0x0B, usage 0x2E, down 0/1, zero; the server sends no panel, cursor,
+// sensor or framebuffer records and closes a connection that writes another protocol record.
+//
 // The speaker ends at a second socket: --audio-socket, and on TCP the port after the
 // panel's. The audio driver in the guest (guest/audio) writes what the audio server mixes
 // for the built-in speaker to /dev/idroid-audio: 16 bytes that say what the samples are
@@ -142,6 +147,7 @@ inline constexpr int kDefaultPort = 27042;
 extern int g_port;        // --panel-port; 0: no socket
 extern const char* g_panel_socket;  // --panel-socket: the panel's Unix socket, or nullptr
 extern const char* g_audio_socket;  // --audio-socket: the speaker's Unix socket, or nullptr
+extern const char* g_ringer_socket;  // --ringer-socket: the background ring-control socket, or nullptr
 extern int g_refresh_hz;  // --refresh: the panel's refresh rate
 
 // The host's sensors, by their number in 'IDSR' and 'IDSN'. The ambient light sensor's samples
