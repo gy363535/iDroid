@@ -490,6 +490,8 @@ final class Kernel {
      */
     static synchronized void switchTo(Context c, Device d) {
         synchronized (bootLock) { ++generation; }  // retire even a watcher without a Process
+        AudioLink.stopLive();  // device switch ends this guest's audio
+        RingerLink.stopLive();
         BackgroundService.stop();
         WifiLink.stop();
         ExitReport.finish();
@@ -811,6 +813,10 @@ final class Kernel {
         End end;
         synchronized (bootLock) {
             if (boot != generation) return -1;  // the marker may already belong to another guest
+            // Only a watcher of this boot may retire its links. A stale reattach watcher
+            // must not stop the audio or ringer channel of the guest that replaced it.
+            AudioLink.stopLive();
+            RingerLink.stopLive();
             end = takeEnd(marker, status);
             if (end != End.UNKNOWN || child == null) ++generation;
         }
@@ -896,6 +902,8 @@ final class Kernel {
 
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
+        AudioLink.stopLive();
+        RingerLink.stopLive();
         BackgroundService.stop();
         WifiLink.stop();
         ExitReport.finish();

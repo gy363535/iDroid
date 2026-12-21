@@ -328,9 +328,19 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   `locationd` can use the receiver. It resumes from the latest Android fix two seconds after
   the last receiver disconnects, allowing a short reconnect. Apps still ask `locationd`,
   which answers as the user allowed each of them.
-- **Audio (`AudioLink.java`).** Plays speaker audio from the audio link through an Android
-  `AudioTrack` while the app is on screen. iOS controls its own volume with the volume keys,
-  and Android's media volume scales on top.
+- **Audio (`AudioLink.java`).** A process-wide reader plays speaker audio from the audio link
+  through an Android `AudioTrack` after a successful boot, including while the panel is in the
+  background; it is retired on guest end, shutdown or device switch. On iPhone/iPad guests, a
+  controller headset already attached at boot is enumerated before the first track is routed,
+  and device callbacks handle later changes. iOS controls its own volume with the volume keys,
+  and Android's media volume scales on top. The optional system-effects path uses the normal
+  mixer so OEM processing such as Dolby Atmos can apply; the default low-latency path preserves
+  haptic-sync timing.
+- **Ring/silent state (`RingerLink.java`).** The boot path owns one ordered control connection and
+  seeds Android's current ringer mode. Activity and background-service broadcasts only update that
+  live channel. The worker waits event-driven for guest input or a state-change wake, drains one
+  input read per pass, reconnects after EOF and re-sends the latest state; panel reconnect also
+  requests a refresh. Guest end and device switch stop the channel.
 - **Haptics (`HapticLink.java`).** iOS synthesizes its haptics as a waveform and plays it on an
   audio device with the UID `Actuator`, which the speaker's driver has too (`guest/audio`). The
   driver opens `/dev/idroid-haptic` while iOS runs that device, and `ikernel` connects it to

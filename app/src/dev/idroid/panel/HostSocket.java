@@ -62,6 +62,52 @@ final class HostSocket implements Closeable {
         timeoutMs = Math.max(0, ms);
     }
 
+    /**
+     * Blocks until this socket has input/EOF or {@code wakeFd} is readable. Returns true for
+     * the socket and false for the caller's wake pipe. Unlike a short read timeout, an idle
+     * control link can wait indefinitely without periodic wakeups while another thread can
+     * still release a pending write by writing one byte to the wake descriptor.
+     */
+    boolean awaitInputOrWake(FileDescriptor wakeFd) throws IOException {
+        StructPollfd socketPoll = new StructPollfd();
+        socketPoll.fd = socket.getFileDescriptor();
+        socketPoll.events = (short) (OsConstants.POLLIN | OsConstants.POLLERR);
+        StructPollfd wakePoll = null;
+        StructPollfd[] polls;
+        if (wakeFd == null) {
+            polls = new StructPollfd[]{socketPoll};
+        } else {
+            wakePoll = new StructPollfd();
+            wakePoll.fd = wakeFd;
+            wakePoll.events = (short) (OsConstants.POLLIN | OsConstants.POLLERR);
+            polls = new StructPollfd[]{socketPoll, wakePoll};
+        }
+
+        while (true) {
+            try {
+                for (StructPollfd p : polls) p.revents = 0;
+                if (Os.poll(polls, -1) <= 0) continue;
+                int socketEvents = socketPoll.revents;
+                if ((socketEvents & (OsConstants.POLLIN | OsConstants.POLLHUP
+                        | OsConstants.POLLERR | OsConstants.POLLNVAL)) != 0) {
+                    return true;
+                }
+                if (wakePoll != null) {
+                    int wakeEvents = wakePoll.revents;
+                    if ((wakeEvents & (OsConstants.POLLIN | OsConstants.POLLHUP
+                            | OsConstants.POLLERR | OsConstants.POLLNVAL)) != 0) {
+                        if ((wakeEvents & OsConstants.POLLNVAL) != 0)
+                            throw new IOException("invalid wake descriptor");
+                        return false;
+                    }
+                }
+            } catch (ErrnoException e) {
+                if (e.errno == OsConstants.EINTR) continue;
+                throw new IOException(e);
+            }
+        }
+    }
+
     /** Ends the connection, also for a thread blocked reading it (a close alone wakes none). */
     @Override
     public void close() throws IOException {

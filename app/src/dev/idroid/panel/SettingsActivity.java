@@ -1675,6 +1675,9 @@ public final class SettingsActivity extends Activity {
                             : R.string.settings_audio_effects_off), on,
                     (button, checked) -> {
                         prefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
+                        // A shared reader can outlive this page. Rebuild its AudioTrack now,
+                        // only when the new value differs from the one it was built for.
+                        AudioLink.effectsChanged();
                         button.post(this::render);
                     });
         }
