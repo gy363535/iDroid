@@ -46,7 +46,7 @@ final class RingerLink {
     private volatile OutputStream output;
     private Thread connectorThread;
     private Thread writerThread;
-    private long reconnectGeneration;
+    private boolean reconnectRequested;
 
     private RingerLink(Context app) {
         this.app = app.getApplicationContext();
@@ -137,6 +137,9 @@ final class RingerLink {
                 }
                 scheduleWrite();
                 backoffMs = 250;
+                synchronized (reconnectLock) {
+                    reconnectRequested = false;
+                }
                 Log.i(TAG, "ringer control connected ring=" + currentRing);
 
                 // The dedicated server sends no protocol data. Blocking read returns at EOF/error.
@@ -157,17 +160,21 @@ final class RingerLink {
             }
             if (!running) break;
 
-            final long generation;
             final long delay = backoffMs;
             synchronized (reconnectLock) {
-                generation = reconnectGeneration;
-                try {
-                    reconnectLock.wait(delay);
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
+                // Check the request before waiting too: a refresh can arrive in the gap between
+                // EOF cleanup and entering this block, and its flag must not be lost by wait().
+                if (!reconnectRequested) {
+                    try {
+                        reconnectLock.wait(delay);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
                 }
                 if (!running) break;
-                if (reconnectGeneration != generation) backoffMs = 250;
+                final boolean immediate = reconnectRequested || Thread.currentThread().isInterrupted();
+                reconnectRequested = false;
+                if (immediate) backoffMs = 250;
                 else backoffMs = Math.min(5000, backoffMs * 2);
             }
         }
@@ -212,7 +219,7 @@ final class RingerLink {
 
     private void wakeReconnect() {
         synchronized (reconnectLock) {
-            ++reconnectGeneration;
+            reconnectRequested = true;
             reconnectLock.notifyAll();
         }
     }

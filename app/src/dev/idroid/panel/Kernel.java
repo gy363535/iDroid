@@ -175,8 +175,10 @@ final class Kernel {
         cmd.add(panelSocket);
         cmd.add("--audio-socket");
         cmd.add(AudioLink.socketPath(c).getPath());
-        cmd.add("--ringer-socket");
-        cmd.add(RingerLink.socketPath(c).getPath());
+        if (device.ios()) {
+            cmd.add("--ringer-socket");
+            cmd.add(RingerLink.socketPath(c).getPath());
+        }
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--torch-socket");

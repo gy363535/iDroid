@@ -1593,7 +1593,9 @@ int volume_open(bool cloexec) {
 }
 
 void start() {
-  if (!served() || g_started.exchange(true)) return;
+  // Panel state paths stay gated on a panel/TCP listener. The explicit HID-owner start after
+  // registering its input sink may also run with only the dedicated ringer socket configured.
+  if ((!served() && !g_ringer_socket) || g_started.exchange(true)) return;
   // changed() 每帧都可能调用。仅获得启动权的线程读写重试时间，避免失败时逐帧创建线程和刷日志。
   static uint64_t retry_at = 0;
   if (retry_at && now_ms() < retry_at) {
