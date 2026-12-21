@@ -3,267 +3,96 @@
 package dev.idroid.panel;
 
 import android.content.Context;
-import android.os.ParcelFileDescriptor;
+import android.media.AudioManager;
 import android.util.Log;
 
-import java.io.File;
-import java.io.FileInputStream;
-import java.io.FileOutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 
 /**
- * Sends Android's ring/silent state to the guest over the panel's ringer control socket.
+ * Sends Android's ring/silent state to an iOS guest without opening a display connection.
  *
- * <p>The guest's backboardd owns this protocol and can restart while Android keeps running.
- * The worker consumes protocol input in bounded reads, detects EOF/socket failure, reconnects
- * and re-sends the latest requested state. Broadcast receivers never create a guest channel:
- * only a successful boot starts one, and guest end/device switch stops it.
+ * <p>The record is multiplexed on {@link BatteryLink}'s small telemetry socket. That link has
+ * no framebuffer stream, so a background ringer transition never causes the guest's panel
+ * renderer to scan or send a picture. Broadcast receivers only update a channel published by
+ * a successful phone/pad boot; guest end and device switch retire it.
  */
 final class RingerLink {
     private static final String TAG = "iDroidRinger";
     private static final int KEY = 0x594B4449;           // 'IDKY'
-    private static final int NO_PICTURES = 0x504E4449;   // 'IDNP'
     private static final int HID_USAGE_PAGE = 0x0B;       // Consumer page
     private static final int RINGER_USAGE = 0x2E;        // Ring/silent switch usage
-    private static final long MAX_RETRY_MS = 500;
-    private static final int DRAIN_BUFFER_BYTES = 4096;
 
-    private static volatile RingerLink live;  // guarded by RingerLink.class
+    private static RingerLink live;  // guarded by RingerLink.class
 
-    private final Object lock = new Object();
-    private final File path;
-    private final Thread worker;
-    private final ParcelFileDescriptor wakeRead;
-    private final ParcelFileDescriptor wakeWrite;
-    private final InputStream wakeIn;
-    private final OutputStream wakeOut;
-
-    private volatile HostSocket socket;
-    private boolean wanted;
-    private boolean haveWanted;
+    private final Context app;
     private boolean currentRing;
     private boolean hasCurrent;
-    private volatile boolean stopped;
 
     private RingerLink(Context app) {
-        path = PanelLink.socketPath(app.getApplicationContext());
-        try {
-            ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
-            wakeRead = pipe[0];
-            wakeWrite = pipe[1];
-            wakeIn = new FileInputStream(wakeRead.getFileDescriptor());
-            wakeOut = new FileOutputStream(wakeWrite.getFileDescriptor());
-        } catch (IOException e) {
-            throw new java.io.UncheckedIOException("cannot create ringer wake pipe", e);
+        this.app = app.getApplicationContext();
+    }
+
+    /** Publish the single channel and atomically seed the mode read after publication. */
+    static synchronized void start(Context app) {
+        if (app == null) return;
+        if (live == null) live = new RingerLink(app);
+        BatteryLink.start(live.app);
+
+        // Reading after live publication closes the start/broadcast race: a broadcast that
+        // arrives first marks its value current, and this stale initial read cannot overwrite it.
+        if (!live.hasCurrent) {
+            AudioManager audio =
+                    (AudioManager) live.app.getSystemService(Context.AUDIO_SERVICE);
+            live.currentRing = audio == null
+                    || audio.getRingerMode() == AudioManager.RINGER_MODE_NORMAL;
+            live.hasCurrent = true;
         }
-        worker = new Thread(this::run, "ringer-link");
-        worker.setDaemon(true);
-        worker.start();
+        live.dispatch(true);
     }
 
-    /** Start the single channel for a successfully booted guest and seed its current state. */
-    static synchronized RingerLink start(Context app, boolean ring) {
-        if (live == null || live.stopped) live = new RingerLink(app);
-        live.set(ring);
-        return live;
+    /** A ring-mode broadcast only updates a channel owned by a live iOS boot. */
+    static synchronized void updateIfActive(boolean ring) {
+        if (live == null) return;
+        live.currentRing = ring;
+        live.hasCurrent = true;
+        live.dispatch(false);
     }
 
-    /** A ring-mode broadcast only updates a channel owned by a live boot. */
-    static void updateIfActive(boolean ring) {
-        RingerLink current = live;
-        if (current != null && !current.stopped) current.set(ring);
+    /** The shared telemetry link reconnected: force the latest state to the new guest process. */
+    static synchronized void refreshIfActive() {
+        if (live != null && live.hasCurrent) live.dispatch(true);
     }
 
-    /** The panel connection has re-established: ask the control channel to refresh, too. */
-    static void refreshIfActive() {
-        RingerLink current = live;
-        if (current != null && !current.stopped) current.requestResend();
-    }
-
-    /** The guest ended: retire the channel so it cannot retry against a dead guest. */
+    /** The guest ended or changed device: retire the logical channel and its cached record. */
     static synchronized void stopLive() {
         if (live == null) return;
-        RingerLink ended = live;
         live = null;
-        ended.stop();
+        BatteryLink.forget(KEY);
     }
 
-    void set(boolean ring) {
-        synchronized (lock) {
-            currentRing = ring;
-            hasCurrent = true;
-            wanted = ring;
-            haveWanted = true;
-            lock.notifyAll();
-            wakeWorker();
-        }
+    private void dispatch(boolean force) {
+        if (!hasCurrent) return;
+        byte[] packet = frame(currentRing);
+        if (force) BatteryLink.postForced(app, packet);
+        else BatteryLink.post(app, packet);
+        Log.i(TAG, "ringer state queued ring=" + currentRing + " force=" + force);
     }
 
-    private void requestResend() {
-        synchronized (lock) {
-            // Always use the newest requested value. A refresh during an in-flight write may
-            // queue one duplicate, but must never roll a newer switch state back to an old one.
-            if (hasCurrent) {
-                wanted = currentRing;
-                haveWanted = true;
-                lock.notifyAll();
-                wakeWorker();
-            }
-        }
-    }
-
-    private void stop() {
-        stopped = true;
-        synchronized (lock) {
-            lock.notifyAll();
-        }
-        wakeWorker();
-        close(socket);
-    }
-
-    private void wakeWorker() {
+    private static byte[] frame(boolean ring) {
         try {
-            wakeOut.write(0);
-            wakeOut.flush();
-        } catch (IOException ignored) {
-            // The worker has retired and closed the pipe.
-        }
-    }
-
-    private void drainWake() {
-        try {
-            while (wakeIn.available() > 0 && wakeIn.read(new byte[64]) > 0) {
-                // Coalesce repeated wake requests; state itself remains under lock.
-            }
-        } catch (IOException ignored) {
-            // A closed pipe is handled by the main reconnect/retire path.
-        }
-    }
-
-    private void run() {
-        byte[] drain = new byte[DRAIN_BUFFER_BYTES];
-        int attempt = 0;
-        long retryMs = 0;
-        while (!stopped) {
-            boolean writeNow = false;
-            boolean ring = false;
-            synchronized (lock) {
-                while (!stopped && socket == null && !haveWanted) {
-                    try {
-                        lock.wait();
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        return;
-                    }
-                }
-                if (stopped) break;
-                if (haveWanted) {
-                    ring = wanted;
-                    haveWanted = false;
-                    writeNow = true;
-                }
-            }
-            if (stopped) break;
-
-            HostSocket current = socket;
-            try {
-                if (current == null) {
-                    current = HostSocket.connect(path);
-                    // The first parameter is host_shown=1: do not subscribe this control-only
-                    // connection to GPU-presented frames. Other initial protocol messages are
-                    // still consumed by the read below.
-                    write(current, frame(NO_PICTURES, 1, 0, 0, 0));
-                    socket = current;
-                }
-
-                if (writeNow) {
-                    // hostlink parses: magic, HID usage page, HID usage, pressed state, reserved.
-                    write(current, frame(KEY, HID_USAGE_PAGE, RINGER_USAGE, ring ? 1 : 0, 0));
-                    Log.i(TAG, "ringer state sent ring=" + ring);
-                }
-
-                // Wait event-driven for guest input or a local state-change wake. After one
-                // read we return to the loop, so continuous guest traffic cannot starve a
-                // pending ring-state write and an idle link does not wake on a timeout.
-                InputStream in = current.getInputStream();
-                boolean socketReady =
-                        current.awaitInputOrWake(wakeRead.getFileDescriptor());
-                if (!socketReady) {
-                    drainWake();
-                    continue;
-                }
-                int n = in.read(drain);
-                if (n < 0) throw new IOException("ringer control socket reached EOF");
-                attempt = 0;
-                retryMs = 0;
-            } catch (IOException | RuntimeException e) {
-                if (stopped) break;
-                Log.d(TAG, "ringer link reconnect: " + e.getMessage());
-                socket = null;
-                close(current);
-                synchronized (lock) {
-                    // Preserve the newest requested state for reconnect. If set() raced with
-                    // the failed write, haveWanted already holds that newer value.
-                    if (!haveWanted && hasCurrent) {
-                        wanted = currentRing;
-                        haveWanted = true;
-                    }
-                    lock.notifyAll();
-                }
-                retryMs = BootWait.retryDelayMs(attempt++, MAX_RETRY_MS);
-                if (!sleep(retryMs)) break;
-            }
-        }
-        close(socket);
-        closeQuietly(wakeIn);
-        closeQuietly(wakeOut);
-        closeQuietly(wakeRead);
-        closeQuietly(wakeWrite);
-    }
-
-    private static void closeQuietly(AutoCloseable closeable) {
-        if (closeable == null) return;
-        try {
-            closeable.close();
-        } catch (Exception ignored) {
-        }
-    }
-
-    private static byte[] frame(int magic, int a, int b, int c, int d) throws IOException {
-        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream(20);
-        java.io.DataOutputStream out = new java.io.DataOutputStream(bytes);
-        out.writeInt(Integer.reverseBytes(magic));
-        out.writeInt(Integer.reverseBytes(a));
-        out.writeInt(Integer.reverseBytes(b));
-        out.writeInt(Integer.reverseBytes(c));
-        out.writeInt(Integer.reverseBytes(d));
-        out.flush();
-        return bytes.toByteArray();
-    }
-
-    private static void write(HostSocket socket, byte[] packet) throws IOException {
-        OutputStream out = socket.getOutputStream();
-        out.write(packet);
-        out.flush();
-    }
-
-    private static void close(HostSocket socket) {
-        if (socket == null) return;
-        try {
-            socket.close();
-        } catch (IOException ignored) {
-        }
-    }
-
-    private boolean sleep(long ms) {
-        try {
-            Thread.sleep(ms);
-            return !stopped;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream(20);
+            DataOutputStream out = new DataOutputStream(bytes);
+            out.writeInt(Integer.reverseBytes(KEY));
+            out.writeInt(Integer.reverseBytes(HID_USAGE_PAGE));
+            out.writeInt(Integer.reverseBytes(RINGER_USAGE));
+            out.writeInt(Integer.reverseBytes(ring ? 1 : 0));
+            out.writeInt(0);
+            out.flush();
+            return bytes.toByteArray();
+        } catch (IOException impossible) {
+            throw new IllegalStateException(impossible);
         }
     }
 }

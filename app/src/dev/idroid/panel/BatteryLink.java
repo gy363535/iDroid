@@ -74,19 +74,39 @@ final class BatteryLink {
 
     /** A record of another type (its magic first, little-endian; kernel/hostlink.h) for ikernel. */
     static void post(Context c, byte[] record) {
-        BatteryLink link;
-        synchronized (BatteryLink.class) {
-            if (instance == null) instance = new BatteryLink(c.getApplicationContext());
-            link = instance;
-        }
-        link.put(record);
+        obtain(c).put(record, false);
     }
 
-    private void put(byte[] record) {
+    /** Queue even an unchanged record, for a new guest connection or an explicit refresh. */
+    static void postForced(Context c, byte[] record) {
+        obtain(c).put(record, true);
+    }
+
+    /** Remove a cached control record when its owning guest lifetime ends. */
+    static void forget(int magic) {
+        BatteryLink link;
+        synchronized (BatteryLink.class) {
+            link = instance;
+        }
+        if (link == null) return;
+        synchronized (link.lock) {
+            link.last.remove(magic);
+            link.fresh.remove(magic);
+        }
+    }
+
+    private static BatteryLink obtain(Context c) {
+        synchronized (BatteryLink.class) {
+            if (instance == null) instance = new BatteryLink(c.getApplicationContext());
+            return instance;
+        }
+    }
+
+    private void put(byte[] record, boolean force) {
         int magic = ByteBuffer.wrap(record).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
         synchronized (lock) {
             byte[] was = last.get(magic);
-            if (was != null && java.util.Arrays.equals(was, record)) return;
+            if (!force && was != null && java.util.Arrays.equals(was, record)) return;
             last.put(magic, record);
             fresh.add(magic);
             lock.notifyAll();
@@ -173,7 +193,7 @@ final class BatteryLink {
         b.putInt(current);
         b.putInt(charge);
         b.putInt(cycles);
-        put(b.array());
+        put(b.array(), false);
     }
 
     /**

@@ -1190,10 +1190,11 @@ public final class MainActivity extends Activity {
                     // a socket that never exists after the panel goes away.
                     AudioLink.stopLive();
                 }
-                // One ordered ring/silent channel for both foreground and background. Start
-                // it only on the successful boot path under Kernel's boot lock, and seed the
-                // new guest so it never keeps the default (ring=true).
-                RingerLink.start(app, audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
+                // Ring/silent synchronization is an iPhone/iPad HID control. It rides the
+                // frame-free telemetry link, starts only after a successful iOS boot, and is
+                // retired for watch/Mac/guest-end paths so it cannot outlive its guest.
+                if (Device.current(app).ios()) RingerLink.start(app);
+                else RingerLink.stopLive();
             }
             // The Mac has no SendToAndroid poller. Refresh Android's cached roots after repair.
             if (Device.current(app) == Device.MAC) IosFiles.rootsChanged(app);

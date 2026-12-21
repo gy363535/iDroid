@@ -775,6 +775,8 @@ void* listen_main(void*) {
 
 constexpr uint32_t kBatteryMagic = 0x54424449;   // 'IDBT'
 constexpr uint32_t kLocationMagic = 0x434c4449;  // 'IDLC' (kernel/sensors.h)
+// 'IDKY' is the same 20-byte HID key record used by the panel link. The battery/telemetry
+// socket has no display stream, making it suitable for background state-only controls.
 std::mutex g_battery_fds_lock;
 int g_battery_listener = -1;
 int g_battery_client = -1;
@@ -829,6 +831,7 @@ void* battery_main(void*) {
         if (need == 4) {
           if (magic == kBatteryMagic) need += sizeof(battery::Report);
           else if (magic == kLocationMagic) need += sizeof(sensors::Report);
+          else if (magic == kKeyMagic) need += 4 * sizeof(uint32_t);
           else break;
           continue;
         }
@@ -838,10 +841,22 @@ void* battery_main(void*) {
           battery::Report reading;
           memcpy(&reading, record + 4, sizeof reading);
           if (valid_battery_report(reading)) battery::report(reading);
-        } else {
+        } else if (magic == kLocationMagic) {
           sensors::Report report;
           memcpy(&report, record + 4, sizeof report);
           sensors::report_location(report);
+        } else if (magic == kKeyMagic) {
+          uint32_t w[4];
+          memcpy(w, record + 4, sizeof w);
+          // Accept only the ring/silent consumer-page switch on this frame-free link.
+          if (w[0] == 0x0B && w[1] == 0x2E && (w[2] == 0 || w[2] == 1) && w[3] == 0) {
+            Input event{};
+            event.kind = Input::kKey;
+            event.a = w[0] << 16 | (w[1] & 0xffff);
+            event.b = w[2];
+            event.source = fd;
+            if (InputSink sink = g_sink.load()) sink(event);
+          }
         }
       }
     }

@@ -244,15 +244,21 @@ final class AudioLink {
      * the track alone and playback stays continuous.
      */
     private void onEffectsChanged() {
+        HostSocket s;
         synchronized (this) {
             if (!running || live != this) return;
             boolean enabled = systemAudioEffects();
             if (effectsEnabled != null && effectsEnabled == enabled) return;
             effectsEnabled = enabled;
-            HostSocket s = socket;
-            if (s != null) {
-                try { s.close(); } catch (IOException ignored) { }
-            }
+            // After permanent focus loss this burst is intentionally silent. Rebuilding its
+            // track now would make the next PCM chunk look like a fresh burst and request focus
+            // back from the Android player that owns it. Leave the socket alone; the drain path
+            // closes it at the real burst boundary, and the next burst builds with this value.
+            if (focusLostForBurst && trackWantsFocus) return;
+            s = socket;
+        }
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) { }
         }
     }
 
@@ -623,6 +629,17 @@ final class AudioLink {
                             // both granted and pending focus. The next burst re-requests.
                             trackWantsFocus = false;
                             abandonFocus();
+                            // An effects change deferred during a permanently lost burst can
+                            // now rebuild at this real burst boundary. The following connection
+                            // is a new playback burst and may request focus normally.
+                            boolean rebuildForEffects;
+                            synchronized (this) {
+                                rebuildForEffects = running && effectsEnabled != null
+                                        && effectsEnabled != effects;
+                            }
+                            if (rebuildForEffects) {
+                                try { s.close(); } catch (IOException ignored) { }
+                            }
                         }
                         if (n < 0) break;
                         continue;

@@ -336,11 +336,12 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   and Android's media volume scales on top. The optional system-effects path uses the normal
   mixer so OEM processing such as Dolby Atmos can apply; the default low-latency path preserves
   haptic-sync timing.
-- **Ring/silent state (`RingerLink.java`).** The boot path owns one ordered control connection and
-  seeds Android's current ringer mode. Activity and background-service broadcasts only update that
-  live channel. The worker waits event-driven for guest input or a state-change wake, drains one
-  input read per pass, reconnects after EOF and re-sends the latest state; panel reconnect also
-  requests a refresh. Guest end and device switch stop the channel.
+- **Ring/silent state (`RingerLink.java`).** After an iPhone/iPad boot, the process publishes one
+  logical ringer channel and atomically seeds Android's current mode. Activity and
+  background-service broadcasts only update that live channel. The 20-byte HID switch record is
+  sent over `BatteryLink`'s existing telemetry socket, which carries no display frames and does not
+  make a background control client look like a visible panel. Battery-link reconnects replay the
+  newest record; guest end and device switch forget it and retire the channel.
 - **Haptics (`HapticLink.java`).** iOS synthesizes its haptics as a waveform and plays it on an
   audio device with the UID `Actuator`, which the speaker's driver has too (`guest/audio`). The
   driver opens `/dev/idroid-haptic` while iOS runs that device, and `ikernel` connects it to
