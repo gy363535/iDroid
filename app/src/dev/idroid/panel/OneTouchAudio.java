@@ -40,11 +40,12 @@ final class OneTouchAudio {
     }
 
     static boolean controlsActive(Context context) {
-        return backgroundEnabled(context) && Kernel.guestAlive();
+        return Device.current(context).ios() && backgroundEnabled(context) && Kernel.guestAlive();
     }
 
     static boolean shouldAskForWidget(Context context) {
-        return backgroundEnabled(context) && !widgetAdded(context) && !autoPromptAsked(context)
+        return Device.current(context).ios() && backgroundEnabled(context)
+                && !widgetAdded(context) && !autoPromptAsked(context)
                 && AppWidgetManager.getInstance(context.getApplicationContext())
                         .isRequestPinAppWidgetSupported();
     }

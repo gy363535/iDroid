@@ -523,6 +523,8 @@ final class Kernel {
         synchronized (bootLock) { ++generation; }  // retire even a watcher without a Process
         AudioLink.stopLive();  // device switch ends this guest's audio
         RingerLink.stopLive();
+        NowPlayingLink.stopLive();
+        PlaybackController.stopLive();
         BackgroundService.stop();
         WifiLink.stop();
         ExitReport.finish();
@@ -538,6 +540,7 @@ final class Kernel {
         while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
         Device.select(c, d);
+        MediaWidgetProvider.refresh(c);
     }
 
     static synchronized void offline(Context c) throws IOException {
@@ -849,12 +852,17 @@ final class Kernel {
             // must not stop the audio or ringer channel of the guest that replaced it.
             AudioLink.stopLive();
             RingerLink.stopLive();
+            // Retire playback controls and metadata on every end path, including a
+            // reattached guest that vanished without a Process handle or shutdown marker.
+            NowPlayingLink.stopLive();
+            PlaybackController.stopLive();
             end = takeEnd(marker, status);
             if (end != End.UNKNOWN || child == null) {
                 reattachedGuest = false;
                 ++generation;
             }
         }
+        MediaWidgetProvider.refresh(app);
         if (end == End.UNKNOWN) {
             if (child != null) closeVideo();  // leave unexpected exits to the boot watcher
             WifiLink.stop();
@@ -939,6 +947,8 @@ final class Kernel {
     static synchronized void shutdown() {
         AudioLink.stopLive();
         RingerLink.stopLive();
+        NowPlayingLink.stopLive();
+        PlaybackController.stopLive();
         BackgroundService.stop();
         WifiLink.stop();
         ExitReport.finish();

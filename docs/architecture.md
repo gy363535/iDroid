@@ -344,8 +344,12 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   enabled, a process-wide reader plays speaker audio through an Android `AudioTrack` after a
   successful boot and survives Home/lock. When disabled, `MainActivity.onStop` stops the reader
   immediately even during an active PCM burst; start and stop serialize on `AudioLink.class` and
-  recheck the current Activity/link generation so a late boot cannot resurrect a stopped reader.
-  The reader is always retired on guest end, shutdown or device switch. On iPhone/iPad guests, the
+  recheck the current Activity/link generation so a late boot cannot resurrect or stop a newer
+  panel's reader. `AudioLink` also tracks started panel Activities: external Settings runs in its
+  own task, and in split-screen/PiP the panel can remain started while the switch changes. In that
+  case turning background retention off keeps the visible foreground reader and rebuilds its
+  effects path instead of stopping audio with no matching `onStart`. The reader is always retired
+  on guest end, shutdown or device switch. On iPhone/iPad guests, the
   reader registers its own audio/input routing callbacks for its full lifetime, enumerates a
   controller headset before each track is routed, and replaces or clears that route after
   background plug/unplug changes. iOS controls its own volume with the volume keys, and Android's
@@ -364,13 +368,17 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   HID socket accepts whitelisted consumer-page play/pause/next/previous records from the widget,
   notification and MediaSession path (`MediaCommander.java`).
 - **Media widget and Now Playing (`MediaWidgetProvider.java`, `PlaybackController.java`,
-  `NowPlayingLink.java`).** Enabled users get an Android app widget and a MediaStyle session with
-  a notification ID separate from the foreground service notice. `Kernel.guestAlive()` tracks both
-  owned processes and guests reattached from an earlier app process, so transport actions are not
-  rejected merely because `Kernel.started()` has no child handle. Known paused/playing states send
-  explicit Play/Pause consumer usages and suppress redundant commands; the play/pause toggle is
-  reserved for an actual generic button when the source cannot be identified. No Android-side
-  audio is inserted. The guest reporter (`guest/nowplaying/idroid_nowplaying.m`) uses only the
+  `NowPlayingLink.java`).** Enabled iPhone/iPad users get an Android home-screen app widget and a
+  MediaStyle session with a notification ID separate from the foreground service notice; Mac and
+  Watch targets do not expose controls because their guests do not provide this control channel.
+  `Kernel.guestAlive()` tracks both owned processes and guests reattached from an earlier app
+  process, so transport actions are not rejected merely because `Kernel.started()` has no child
+  handle. Known paused/playing states send explicit Play/Pause consumer usages and suppress
+  redundant commands. Unknown third-party sources use a generic toggle for the system-generated
+  play/pause action and physical `MEDIA_PLAY_PAUSE`/headset events, while explicit Play and Pause
+  key events remain idempotent. Guest exit, reattached-guest exit, shutdown and device switch stop
+  Now Playing/playback state and refresh the widget so stale metadata and actions cannot outlive
+  the target. No Android-side audio is inserted. The guest reporter (`guest/nowplaying/idroid_nowplaying.m`) uses only the
   public `MPMusicPlayerController.systemMusicPlayer` item, playback notifications and
   `MPMediaItemArtwork`. Android connect/disconnect transitions are relayed as `'1'`/`'0'` control
   bytes; `'1'` clears packet deduplication and forces a fresh snapshot, while a failed kernel send

@@ -55,6 +55,24 @@ final class AudioLink {
     // It is retired when the guest system actually ends, never when the Activity stops.
     private static AudioLink live;  // guarded by AudioLink.class
     private File livePath;
+    // Activities between onStart and onStop. In split screen and PiP the panel Activity can
+    // stay started while Settings (its own task) is on top, so a settings toggle must know
+    // whether a foreground panel still owns playback. Guarded by AudioLink.class.
+    private static final java.util.WeakHashMap<Object, Boolean> startedPanels =
+            new java.util.WeakHashMap<>();
+
+    /** Records a panel Activity's onStart so shared-audio toggles know a visible owner exists. */
+    static synchronized void panelStarted(Object panel) {
+        if (panel != null) startedPanels.put(panel, Boolean.TRUE);
+    }
+
+    static synchronized void panelStopped(Object panel) {
+        if (panel != null) startedPanels.remove(panel);
+    }
+
+    static synchronized boolean hasStartedPanel() {
+        return !startedPanels.isEmpty();
+    }
 
     /** The process-wide reader for this guest's audio socket. */
     static synchronized AudioLink obtain(android.content.Context app, File path) {

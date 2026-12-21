@@ -1142,6 +1142,7 @@ public final class MainActivity extends Activity {
         super.onStart();
         synchronized (AudioLink.class) {
             audioStartAllowed = true;
+            AudioLink.panelStarted(this);
         }
         if (displayManager != null) {
             if (Build.VERSION.SDK_INT >= 36) registerDisplayListenerApi36();
@@ -1193,7 +1194,11 @@ public final class MainActivity extends Activity {
                 synchronized (AudioLink.class) {
                     foregroundAudioCurrent = audioStartAllowed
                             && link == startLink && !isFinishing() && !isDestroyed();
-                    if (Device.current(app) != Device.WATCH
+                    if (link != startLink) {
+                        // This worker became stale before it got the lock: a newer onStart or
+                        // onStop owns the shared reader now. The current start or the panel
+                        // lifecycle performs the start/stop; a stale worker must not touch it.
+                    } else if (Device.current(app) != Device.WATCH
                             && (backgroundAudio || foregroundAudioCurrent)) {
                         // Foreground audio is unconditional while this start generation is
                         // current. The preference only decides whether onStop may retain it.
@@ -1209,19 +1214,21 @@ public final class MainActivity extends Activity {
                 // Ring/silent synchronization is an iPhone/iPad HID control on its dedicated
                 // frame-free socket. It starts only after a successful iOS boot and is retired
                 // for watch/Mac/guest-end paths so it cannot outlive its guest.
-                if (Device.current(app).ios()) {
-                    RingerLink.start(app);
-                    if (backgroundAudio) {
-                        NowPlayingLink.start(app);
-                        PlaybackController.start(app);
+                if (link == startLink) {
+                    if (Device.current(app).ios()) {
+                        RingerLink.start(app);
+                        if (backgroundAudio) {
+                            NowPlayingLink.start(app);
+                            PlaybackController.start(app);
+                        } else {
+                            NowPlayingLink.stopLive();
+                            PlaybackController.stopLive();
+                        }
                     } else {
+                        RingerLink.stopLive();
                         NowPlayingLink.stopLive();
                         PlaybackController.stopLive();
                     }
-                } else {
-                    RingerLink.stopLive();
-                    NowPlayingLink.stopLive();
-                    PlaybackController.stopLive();
                 }
             }
             // The Mac has no SendToAndroid poller. Refresh Android's cached roots after repair.
@@ -1540,6 +1547,7 @@ public final class MainActivity extends Activity {
         boolean retainAudioInBackground = OneTouchAudio.backgroundEnabled(this);
         synchronized (AudioLink.class) {
             audioStartAllowed = false;
+            AudioLink.panelStopped(this);
             if (retainAudioInBackground) {
                 // The guest keeps running in the background; its speaker link is process-wide and
                 // is retired when the guest system ends, not here. Cutting it here silenced the
@@ -1584,6 +1592,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        AudioLink.panelStopped(this);
         if (visible == self) visible = null;
         self.clear();
         if (Kernel.onEnd == end) Kernel.onEnd = null;

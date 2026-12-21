@@ -11,6 +11,7 @@ import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.KeyEvent;
 
 /** Process-wide MediaSession; transport keys are delivered over the HID control socket. */
 final class PlaybackController implements PlaybackRepository.Listener {
@@ -31,10 +32,45 @@ final class PlaybackController implements PlaybackRepository.Listener {
         session = new MediaSession(app, "iDroidGuestPlayback");
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() {
-                sendTransport(PlaybackCommands.play(current.known, current.playing));
+                // System media controls generated from a STATE_NONE session call onPlay() for
+                // their play/pause button. For an unknown source that button is a generic
+                // toggle; a known player still receives the explicit idempotent Play.
+                sendTransport(current.known
+                        ? PlaybackCommands.play(true, current.playing)
+                        : PlaybackCommands.toggle(false, current.playing));
             }
             @Override public void onPause() {
                 sendTransport(PlaybackCommands.pause(current.known, current.playing));
+            }
+            /**
+             * Physical PLAY_PAUSE and headset hook are toggles. Android's default dispatcher
+             * would otherwise route PLAY_PAUSE to onPlay() based on STATE_NONE, sending
+             * explicit Play to a playing third-party app.
+             */
+            @Override public boolean onMediaButtonEvent(Intent intent) {
+                if (intent != null) {
+                    KeyEvent event = intent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
+                    if (event != null) {
+                        int key = event.getKeyCode();
+                        boolean toggle = key == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                                || key == KeyEvent.KEYCODE_HEADSETHOOK;
+                        boolean play = key == KeyEvent.KEYCODE_MEDIA_PLAY;
+                        boolean pause = key == KeyEvent.KEYCODE_MEDIA_PAUSE;
+                        if (toggle || play || pause) {
+                            if (event.getAction() == KeyEvent.ACTION_DOWN
+                                    && event.getRepeatCount() == 0) {
+                                if (toggle) sendTransport(PlaybackCommands.toggle(
+                                        current.known, current.playing));
+                                else if (play) sendTransport(PlaybackCommands.play(
+                                        current.known, current.playing));
+                                else sendTransport(PlaybackCommands.pause(
+                                        current.known, current.playing));
+                            }
+                            return true;
+                        }
+                    }
+                }
+                return super.onMediaButtonEvent(intent);
             }
             @Override public void onSkipToNext() { MediaCommander.key(app, PanelLink.USAGE_NEXT); }
             @Override public void onSkipToPrevious() { MediaCommander.key(app, PanelLink.USAGE_PREVIOUS); }
@@ -138,6 +174,7 @@ final class PlaybackController implements PlaybackRepository.Listener {
         switch (transport) {
             case PLAY: MediaCommander.key(app, PanelLink.USAGE_PLAY); break;
             case PAUSE: MediaCommander.key(app, PanelLink.USAGE_PAUSE); break;
+            case PLAY_PAUSE: MediaCommander.key(app, PanelLink.USAGE_PLAY_PAUSE); break;
             default: break;
         }
     }

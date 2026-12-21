@@ -18,6 +18,15 @@ public final class PlaybackCommandsTest {
         check(PlaybackCommands.pause(false, false) == PlaybackCommands.Transport.PAUSE,
                 "unknown source Pause must remain explicit rather than toggle");
 
+        check(PlaybackCommands.toggle(true, true) == PlaybackCommands.Transport.PAUSE,
+                "known playing toggle must send explicit Pause");
+        check(PlaybackCommands.toggle(true, false) == PlaybackCommands.Transport.PLAY,
+                "known paused toggle must send explicit Play");
+        check(PlaybackCommands.toggle(false, true) == PlaybackCommands.Transport.PLAY_PAUSE,
+                "unknown source while playing must send generic Play/Pause");
+        check(PlaybackCommands.toggle(false, false) == PlaybackCommands.Transport.PLAY_PAUSE,
+                "unknown source toggle must send generic Play/Pause");
+
         System.out.println("PlaybackCommandsTest: ok");
     }
 

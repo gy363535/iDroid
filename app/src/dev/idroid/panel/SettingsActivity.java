@@ -1711,9 +1711,15 @@ public final class SettingsActivity extends Activity {
                         } else {
                             NowPlayingLink.stopLive();
                             PlaybackController.stopLive();
-                            // The user explicitly left the master off while this external settings
-                            // page has the Activity stopped; retire output immediately.
-                            AudioLink.stopLive();
+                            // Settings runs in its own task. In split screen or PiP the panel
+                            // Activity can still be started and visible while this page is on
+                            // top. Keep the shared foreground reader and rebuild it with the
+                            // low-latency path; retire it only when no panel owns playback.
+                            if (AudioLink.hasStartedPanel()) {
+                                AudioLink.effectsChanged();
+                            } else {
+                                AudioLink.stopLive();
+                            }
                         }
                         MediaWidgetProvider.refresh(this);
                         button.post(this::render);
