@@ -23,7 +23,8 @@ if [ ! -f "$IOS_HEADERS/AudioServerPlugIn.h" ]; then
   set -- -idirafter "$EXTRA"
 fi
 xcrun -sdk iphoneos clang "$@" -arch arm64e -miphoneos-version-min=27.0 -O1 -g -Wall -Wno-unused-parameter -bundle \
-  -framework CoreFoundation -framework CoreAudio -lobjc guest/audio/idroid_audio.c -o "$O/iDroidAudio"
+  -framework Foundation -framework CoreFoundation -framework CoreAudio -framework MediaPlayer -framework UIKit -lobjc \
+  guest/audio/idroid_audio.c guest/nowplaying/idroid_nowplaying.m -o "$O/iDroidAudio"
 rm -rf "$O/iDroidAudio.dSYM"
 # dyld loads nothing unsigned; any signature does (ad hoc, in the binary).
 codesign -f -s - "$O/iDroidAudio" 2>/dev/null
@@ -33,7 +34,8 @@ ls -l "$O"
 M=build/guest-audio-mac/iDroidAudio.driver
 rm -rf "$M" && mkdir -p "$M/Contents/MacOS"
 xcrun -sdk macosx clang -arch arm64e -mmacosx-version-min=15.0 -O1 -g -Wall -Wno-unused-parameter -bundle \
-  -framework CoreFoundation -framework CoreAudio guest/audio/idroid_audio.c -o "$M/Contents/MacOS/iDroidAudio"
+  -framework Foundation -framework CoreFoundation -framework CoreAudio -framework MediaPlayer guest/audio/idroid_audio.c \
+  guest/nowplaying/idroid_nowplaying.m -o "$M/Contents/MacOS/iDroidAudio"
 rm -rf "$M/Contents/MacOS/iDroidAudio.dSYM"
 codesign -f -s - "$M/Contents/MacOS/iDroidAudio" 2>/dev/null
 cp guest/audio/Info-mac.plist "$M/Contents/Info.plist"

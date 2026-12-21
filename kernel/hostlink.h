@@ -99,6 +99,11 @@
 // All little-endian. The process whose framebuffer or digitizer client comes first
 // (backboardd) serves the socket.
 //
+// The ring/silent background channel uses a separate Unix socket (--ringer-socket) served by
+// that same HID owner. Its client writes only the 20-byte phone-button record
+// 'IDKY', HID usage page 0x0B, usage 0x2E, down 0/1, zero; the server sends no panel, cursor,
+// sensor or framebuffer records and closes a connection that writes another protocol record.
+//
 // The speaker ends at a second socket: --audio-socket, and on TCP the port after the
 // panel's. The audio driver in the guest (guest/audio) writes what the audio server mixes
 // for the built-in speaker to /dev/idroid-audio: 16 bytes that say what the samples are
@@ -142,6 +147,7 @@ inline constexpr int kDefaultPort = 27042;
 extern int g_port;        // --panel-port; 0: no socket
 extern const char* g_panel_socket;  // --panel-socket: the panel's Unix socket, or nullptr
 extern const char* g_audio_socket;  // --audio-socket: the speaker's Unix socket, or nullptr
+extern const char* g_ringer_socket;  // --ringer-socket: the background ring-control socket, or nullptr
 extern int g_refresh_hz;  // --refresh: the panel's refresh rate
 
 // The host's sensors, by their number in 'IDSR' and 'IDSN'. The ambient light sensor's samples
@@ -192,6 +198,32 @@ struct Input {
   uint64_t time_ns;  // host monotonic clock (0: now)
 };
 using InputSink = void (*)(const Input&);
+
+// The dedicated ringer socket accepts exactly the consumer-page volume-down record used
+// for Android's silent/ring position. Every word must match; upper usage bits are not masked.
+constexpr bool valid_ringer_record(uint32_t page, uint32_t usage, uint32_t down, uint32_t reserved) {
+  return page == 0x0B && usage == 0x2E && down <= 1 && reserved == 0;
+}
+
+// The same frame-free HID socket carries whitelisted consumer-page media keys from widgets.
+constexpr bool valid_media_control_record(uint32_t page, uint32_t usage, uint32_t down, uint32_t reserved) {
+  if (page != 0x0C || down > 1 || reserved != 0) return false;
+  switch (usage) {
+    case 0xB0:  // Play
+    case 0xB1:  // Pause
+    case 0xB5:  // Next
+    case 0xB6:  // Previous
+    case 0xCD:  // Play/Pause
+      return true;
+    default:
+      return false;
+  }
+}
+
+constexpr bool valid_control_record(uint32_t page, uint32_t usage, uint32_t down, uint32_t reserved) {
+  return valid_ringer_record(page, usage, down, reserved) ||
+         valid_media_control_record(page, usage, down, reserved);
+}
 
 // Starts serving (once per process). Input goes to the sink, on the link's thread.
 void start();
@@ -333,5 +365,13 @@ extern const char* g_volume_socket;
 int volume_open(bool cloexec);
 void volume_before_fork();
 void volume_after_fork(bool child);
+
+// Public system Now Playing metadata, reported by the guest's system music-player observer.
+// The kernel only relays length-framed bytes from /dev/idroid-nowplaying to nowplaying.sock.
+inline constexpr char kNowPlayingDevice[] = "/dev/idroid-nowplaying";
+extern const char* g_nowplaying_socket;
+int nowplaying_open(bool cloexec);
+void nowplaying_before_fork();
+void nowplaying_after_fork(bool child);
 
 }  // namespace idroid::hostlink

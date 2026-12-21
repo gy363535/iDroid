@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="horizontal"
+    android:gravity="center_vertical"
+    android:padding="16dp"
+    android:background="@drawable/media_widget_background">
+
+    <ImageView
+        android:id="@+id/media_art"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:scaleType="centerCrop"
+        android:contentDescription="@string/media_widget_title"
+        android:background="@drawable/media_widget_background" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:layout_marginStart="12dp"
+        android:layout_marginEnd="8dp"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/media_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:textColor="@color/media_widget_primary"
+            android:text="@string/media_widget_empty" />
+
+        <TextView
+            android:id="@+id/media_artist"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:singleLine="true"
+            android:ellipsize="end"
+            android:textSize="12sp"
+            android:textColor="@color/media_widget_secondary"
+            android:text="@string/media_widget_empty_detail" />
+    </LinearLayout>
+
+    <ImageButton
+        android:id="@+id/media_previous"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:padding="8dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:scaleType="centerInside"
+        android:src="@android:drawable/ic_media_previous"
+        android:contentDescription="@string/media_action_previous" />
+
+    <ImageButton
+        android:id="@+id/media_play_pause"
+        android:layout_width="44dp"
+        android:layout_height="44dp"
+        android:padding="9dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:scaleType="centerInside"
+        android:src="@android:drawable/ic_media_play"
+        android:contentDescription="@string/media_action_play_pause" />
+
+    <ImageButton
+        android:id="@+id/media_next"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:padding="8dp"
+        android:background="?android:attr/selectableItemBackgroundBorderless"
+        android:scaleType="centerInside"
+        android:src="@android:drawable/ic_media_next"
+        android:contentDescription="@string/media_action_next" />
+</LinearLayout>

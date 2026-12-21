@@ -48,6 +48,64 @@ final class AudioLink {
     private static final long FOCUS_RETRY_MS = 1000;
 
     private volatile boolean running = true;
+
+    // One speaker reader for the whole process, so it survives the panel Activity stopping
+    // (Android Home / screen lock). The guest keeps running under BackgroundService; cutting
+    // this link on Activity.onStop left it playing into a closed pipe = no sound in background.
+    // It is retired when the guest system actually ends, never when the Activity stops.
+    private static AudioLink live;  // guarded by AudioLink.class
+    private File livePath;
+    // Activities between onStart and onStop. In split screen and PiP the panel Activity can
+    // stay started while Settings (its own task) is on top, so a settings toggle must know
+    // whether a foreground panel still owns playback. Guarded by AudioLink.class.
+    private static final java.util.WeakHashMap<Object, Boolean> startedPanels =
+            new java.util.WeakHashMap<>();
+
+    /** Records a panel Activity's onStart so shared-audio toggles know a visible owner exists. */
+    static synchronized void panelStarted(Object panel) {
+        if (panel != null) startedPanels.put(panel, Boolean.TRUE);
+    }
+
+    static synchronized void panelStopped(Object panel) {
+        if (panel != null) startedPanels.remove(panel);
+    }
+
+    static synchronized boolean hasStartedPanel() {
+        return !startedPanels.isEmpty();
+    }
+
+    /** The process-wide reader for this guest's audio socket. */
+    static synchronized AudioLink obtain(android.content.Context app, File path) {
+        if (live != null && live.running && path.equals(live.livePath)) return live;
+        if (live != null) live.stop();
+        live = new AudioLink();
+        live.livePath = path;
+        return live;
+    }
+
+    /** Retire the process-wide reader when the guest system ends or the device changes. */
+    static synchronized void stopLive() {
+        if (live == null) return;
+        AudioLink a = live;
+        live = null;  // forget first so a concurrent obtain() cannot get a dying reader
+        a.stop();
+    }
+
+    /** Haptics read the live reader's latency; there is none on watchOS or after guest end. */
+    static synchronized int currentOutputLatencyMs() {
+        return live != null && live.running ? live.outputLatencyMs() : 0;
+    }
+
+    /** Input-device callbacks can arrive before the boot thread has published a reader. */
+    static synchronized void devicesChanged(Context context) {
+        if (live != null) live.onDevicesChanged(context);
+    }
+
+    /** A settings change rebuilds only the already-live reader, never a guest we no longer own. */
+    static synchronized void effectsChanged() {
+        if (live != null) live.onEffectsChanged();
+    }
+
     private boolean started;
     private File path;
     private volatile HostSocket socket;
@@ -152,16 +210,75 @@ final class AudioLink {
 
     private AudioDeviceInfo headset;
     private AudioTrack active;
+    /** The effect setting the current (or next) track was built for, guarded by this. */
+    private Boolean effectsEnabled;
+    // Routing observers live for the shared reader, not the Activity's foreground interval.
+    private android.os.Handler routingHandler;
+    private android.media.AudioDeviceCallback routingAudioCallback;
+    private android.hardware.input.InputManager.InputDeviceListener routingInputListener;
+    // A device enumeration started before a newer plug/unplug callback must not publish last.
+    private long headsetGeneration;
 
     // Both input and audio device callbacks can be first on plug or unplug.
     // Hold the same lock when detaching a track, so callbacks never race release().
-    void devicesChanged(Context context) {
-        if (!running) return;
-        AudioDeviceInfo device = GamepadAudio.headset(context);
+    void onDevicesChanged(Context context) {
+        refreshHeadset(context);
+    }
+
+    private void refreshHeadset() {
+        refreshHeadset(app);
+    }
+
+    private void refreshHeadset(Context context) {
+        if (!running || context == null) return;
+        final long generation;
         synchronized (this) {
             if (!running) return;
+            generation = ++headsetGeneration;
+        }
+        AudioDeviceInfo device = GamepadAudio.headset(context);
+        synchronized (this) {
+            // A newer enumeration owns the field once this one is stale, even if it has not
+            // published yet; its result is the only one allowed to land after its query.
+            if (!running || generation != headsetGeneration) return;
             headset = device;
             if (active != null) route();
+        }
+    }
+
+    private void registerRoutingObservers() {
+        if (app == null || audioManager == null || routingAudioCallback != null
+                || !Device.current(app).ios()) return;
+        routingHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+        routingAudioCallback = new android.media.AudioDeviceCallback() {
+            @Override public void onAudioDevicesAdded(AudioDeviceInfo[] added) { refreshHeadset(); }
+            @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] removed) { refreshHeadset(); }
+        };
+        routingInputListener = new android.hardware.input.InputManager.InputDeviceListener() {
+            @Override public void onInputDeviceAdded(int deviceId) { refreshHeadset(); }
+            @Override public void onInputDeviceRemoved(int deviceId) { refreshHeadset(); }
+            @Override public void onInputDeviceChanged(int deviceId) { refreshHeadset(); }
+        };
+        audioManager.registerAudioDeviceCallback(routingAudioCallback, routingHandler);
+        android.hardware.input.InputManager input =
+                app.getSystemService(android.hardware.input.InputManager.class);
+        if (input != null) input.registerInputDeviceListener(routingInputListener, routingHandler);
+        refreshHeadset();
+    }
+
+    private void unregisterRoutingObservers() {
+        android.media.AudioDeviceCallback audioCallback = routingAudioCallback;
+        android.hardware.input.InputManager.InputDeviceListener inputListener = routingInputListener;
+        routingHandler = null;
+        routingAudioCallback = null;
+        routingInputListener = null;
+        if (audioManager != null && audioCallback != null) {
+            audioManager.unregisterAudioDeviceCallback(audioCallback);
+        }
+        if (app != null && inputListener != null) {
+            android.hardware.input.InputManager input =
+                    app.getSystemService(android.hardware.input.InputManager.class);
+            if (input != null) input.unregisterInputDeviceListener(inputListener);
         }
     }
 
@@ -191,9 +308,35 @@ final class AudioLink {
 
     /** Whether the user opted in to system audio effects (normal mixer) for guest audio. */
     private boolean systemAudioEffects() {
-        return app != null && Device.current(app) == Device.PHONE
-                && app.getSharedPreferences("panel", 0)
-                .getBoolean(MainActivity.AUDIO_EFFECTS, false);
+        if (app == null || !Device.current(app).ios()) return false;
+        android.content.SharedPreferences p = app.getSharedPreferences("panel", 0);
+        // System effects remain an independent foreground mixer choice. Background retention
+        // must not force the normal-mixer path, so background-only listening can stay low latency.
+        return p.getBoolean(MainActivity.AUDIO_EFFECTS, false);
+    }
+
+    /**
+     * Re-evaluate the effect opt-in. A real change closes the socket so the current connection
+     * is rebuilt with a fresh AudioTrack; an ordinary foreground/background transition leaves
+     * the track alone and playback stays continuous.
+     */
+    private void onEffectsChanged() {
+        HostSocket s;
+        synchronized (this) {
+            if (!running || live != this) return;
+            boolean enabled = systemAudioEffects();
+            if (effectsEnabled != null && effectsEnabled == enabled) return;
+            effectsEnabled = enabled;
+            // After permanent focus loss this burst is intentionally silent. Rebuilding its
+            // track now would make the next PCM chunk look like a fresh burst and request focus
+            // back from the Android player that owns it. Leave the socket alone; the drain path
+            // closes it at the real burst boundary, and the next burst builds with this value.
+            if (focusLostForBurst && trackWantsFocus) return;
+            s = socket;
+        }
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) { }
+        }
     }
 
     /** The socket a system serves the speaker on, beside the device's root (--audio-socket). */
@@ -213,6 +356,7 @@ final class AudioLink {
             focusGain = 1f;
         }
         started = true;
+        registerRoutingObservers();
         thread = new Thread(this::run, "audio-link");
         thread.start();
     }
@@ -346,6 +490,8 @@ final class AudioLink {
             try { s.close(); } catch (IOException ignored) { }
         }
         if (t != null) t.interrupt();
+        // The worker has been told to exit; no plug callback may resurrect routing state.
+        unregisterRoutingObservers();
     }
 
     private static void raiseAudioPriority() {
@@ -384,6 +530,15 @@ final class AudioLink {
                 if (minBytes <= 0) throw new IOException("AudioTrack.getMinBufferSize: " + minBytes);
                 int bufBytes = Math.max(minBytes, rate * BUFFER_MS / 1000 * frame);
                 bufBytes += (frame - bufBytes % frame) % frame;
+                // Record the configuration this track is being built for. A settings change
+                // that lands during build() updates effectsEnabled and closes the socket; the
+                // failed read then rebuilds the track from the newest preference.
+                boolean effects;
+                synchronized (this) {
+                    if (!running) break;
+                    effects = systemAudioEffects();
+                    effectsEnabled = effects;
+                }
                 // Opt-in: normal mixer keeps OEM/system effects (Dolby, spatial audio)
                 // applied to this track, as on v0.7.1. Default stays low latency so the
                 // haptic-sync timing introduced in #1568/#741 is unchanged.
@@ -396,11 +551,15 @@ final class AudioLink {
                                 .setEncoding(encoding).build())
                         .setBufferSizeInBytes(bufBytes)
                         .setTransferMode(AudioTrack.MODE_STREAM);
-                if (!systemAudioEffects()) {
+                if (!effects) {
                     builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY);
                 }
                 track = builder.build();
                 appliedGain = -1f;  // a fresh track starts at full volume; reapply focus gain
+                // Re-enumerate for every replacement track. The reader and its routing
+                // observers survive HOME/lock, so a controller changed in the background must
+                // replace or clear the cached device instead of being ignored when non-null.
+                if (app != null && Device.current(app).ios()) refreshHeadset(app);
                 synchronized (this) {
                     if (!running) break;
                     active = track;
@@ -547,6 +706,17 @@ final class AudioLink {
                             // both granted and pending focus. The next burst re-requests.
                             trackWantsFocus = false;
                             abandonFocus();
+                            // An effects change deferred during a permanently lost burst can
+                            // now rebuild at this real burst boundary. The following connection
+                            // is a new playback burst and may request focus normally.
+                            boolean rebuildForEffects;
+                            synchronized (this) {
+                                rebuildForEffects = running && effectsEnabled != null
+                                        && effectsEnabled != effects;
+                            }
+                            if (rebuildForEffects) {
+                                try { s.close(); } catch (IOException ignored) { }
+                            }
                         }
                         if (n < 0) break;
                         continue;
@@ -656,6 +826,7 @@ final class AudioLink {
                 // active now, so a late GAIN for a pending request is released too.
                 trackWantsFocus = false;
                 abandonFocus();
+                if (!running) unregisterRoutingObservers();
             }
             try {
                 Thread.sleep(BootWait.retryDelayMs(attempt++, 500));

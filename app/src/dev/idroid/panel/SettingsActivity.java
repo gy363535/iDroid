@@ -1113,11 +1113,21 @@ public final class SettingsActivity extends Activity {
                 indexSetting(R.string.mic_input,
                         "microphone audio input 麦克风 录音 语音", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
-                indexSetting(R.string.settings_audio_effects,
-                        "audio effects sound equalizer 音效 声音 均衡器", Page.HARDWARE,
-                        R.drawable.ic_ui_home_hardware, blue);
             }
             if (ios) {
+                indexSetting(R.string.settings_audio_effects,
+                        "audio effects sound equalizer mixer dolby atmos 系统音效 声音 均衡器 "
+                                + "混音 杜比 全景声",
+                        Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
+                indexSetting(R.string.settings_background_audio,
+                        "background listen playback media controls widget now playing "
+                                + "后台 听歌 播放 播控 桌面 组件 锁屏",
+                        Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
+                if (OneTouchAudio.backgroundEnabled(this)) {
+                    indexSetting(R.string.settings_media_widget,
+                            "home screen widget now playing media controls 桌面 组件 小部件 播控",
+                            Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
+                }
                 indexSetting(R.string.settings_privilege,
                         "privilege shizuku root adb 权限 提权", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
@@ -1680,14 +1690,42 @@ public final class SettingsActivity extends Activity {
                         MicLink.toggle(this, checked);
                         button.post(this::render);
                     });
-            boolean on = prefs.getBoolean(MainActivity.AUDIO_EFFECTS, false);
+        }
+        if (current.ios()) {
+            g = group(null);
+            android.content.SharedPreferences panelPrefs =
+                    getSharedPreferences(OneTouchAudio.PREFS, MODE_PRIVATE);
+
+            boolean audioEffectsOn = panelPrefs.getBoolean(MainActivity.AUDIO_EFFECTS, false);
             ui.switchRow(g, getString(R.string.settings_audio_effects),
-                    getString(on ? R.string.settings_audio_effects_on
-                            : R.string.settings_audio_effects_off), on,
+                    getString(audioEffectsOn ? R.string.settings_audio_effects_on
+                            : R.string.settings_audio_effects_off), audioEffectsOn,
                     (button, checked) -> {
-                        prefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
+                        panelPrefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
+                        // Rebuild the live reader's mixer route immediately when a panel exists.
+                        // AudioLink.effectsChanged() is a no-op before a reader is started.
+                        AudioLink.effectsChanged();
                         button.post(this::render);
                     });
+
+            boolean backgroundOn = OneTouchAudio.backgroundEnabled(this);
+            ui.switchRow(g, getString(R.string.settings_background_audio),
+                    getString(backgroundOn ? R.string.settings_background_audio_on
+                            : R.string.settings_background_audio_off), backgroundOn,
+                    (button, checked) -> {
+                        OneTouchAudio.setBackgroundEnabled(this, checked);
+                        // Service start validation and disable cleanup share one serial lifecycle
+                        // queue. Do not start links here based on isRunning(): a late service
+                        // command or guest generation change could otherwise race the switch.
+                        BackgroundService.applyMasterSwitch(getApplicationContext(), checked);
+                        MediaWidgetProvider.refresh(this);
+                        button.post(this::render);
+                    });
+            if (backgroundOn) {
+                row(g, getString(R.string.settings_media_widget),
+                        getString(R.string.settings_media_widget_detail),
+                        v -> requestMediaWidgetPin());
+            }
         }
         if (Device.current(this).ios()) {
             LinearLayout priv = group(null);
@@ -1700,6 +1738,32 @@ public final class SettingsActivity extends Activity {
                     v -> appPermissions());
         if (Build.VERSION.SDK_INT >= 37) {
             lanDetail = row(g, getString(R.string.net_lan), getString(lanSummary()), v -> manageLan());
+        }
+    }
+
+    private void requestMediaWidgetPin() {
+        if (tryRequestMediaWidgetPin()) return;
+        if (isFinishing() || isDestroyed()) return;
+        Dialogs.builder(this)
+                .setTitle(R.string.settings_media_widget_unsupported_title)
+                .setMessage(R.string.settings_media_widget_manual)
+                .setPositiveButton(android.R.string.ok, null)
+                .show();
+    }
+
+    private boolean tryRequestMediaWidgetPin() {
+        try {
+            android.appwidget.AppWidgetManager manager =
+                    getSystemService(android.appwidget.AppWidgetManager.class);
+            if (manager == null || !manager.isRequestPinAppWidgetSupported()) return false;
+            // A manual retry must not clear the one-shot automatic-prompt marker.
+            android.content.ComponentName provider =
+                    new android.content.ComponentName(this, MediaWidgetProvider.class);
+            return manager.requestPinAppWidget(provider, null, null);
+        } catch (RuntimeException ignored) {
+            // The launcher may reject pinned-widget requests even when the API reports support.
+            // Show the manual widget-picker path instead of leaving the row without feedback.
+            return false;
         }
     }
 
