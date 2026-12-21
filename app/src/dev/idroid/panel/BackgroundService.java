@@ -37,6 +37,14 @@ public final class BackgroundService extends Service {
     private android.content.BroadcastReceiver ringerMode;
     private int ownedGeneration = -1;
     private Device ownedDevice;
+    // Kernel.boot can hold its lock while waiting for guest files. Never wait for that lock on
+    // Android's main thread after startForeground(); serialize validation/link startup here.
+    private final java.util.concurrent.ExecutorService guestStartQueue =
+            java.util.concurrent.Executors.newSingleThreadExecutor(runnable -> {
+                Thread thread = new Thread(runnable, "background-guest-start");
+                thread.setDaemon(true);
+                return thread;
+            });
 
     static void start(Context c) {
         start(c, Device.current(c), Kernel.generation());
@@ -114,9 +122,21 @@ public final class BackgroundService extends Service {
             catch (IllegalArgumentException ignored) { }
         }
 
+        final Device expectedDevice = currentDevice;
+        final Device targetDevice = requestedDevice;
+        final int targetGeneration = requestedGeneration;
+        guestStartQueue.execute(() ->
+                validateAndStart(targetDevice, expectedDevice, targetGeneration, startId));
+        // Not restarted by the system: a new process has no system running until a boot.
+        return START_NOT_STICKY;
+    }
+
+    private void validateAndStart(Device requestedDevice, Device currentDevice,
+                                  int requestedGeneration, int startId) {
         // startForegroundService is asynchronous. A guest switch/exit can finish before this
-        // main-thread command runs. Validate under the same Kernel lock used by switchTo() so a
-        // stale request never reconnects sockets for a dead or replaced generation.
+        // command is processed. Validate under the same Kernel lock used by switchTo() so a
+        // stale request never reconnects sockets for a dead or replaced generation. This runs
+        // off the main thread because boot/file preparation can hold Kernel.class for seconds.
         synchronized (Kernel.class) {
             boolean valid = requestedDevice != null
                     && requestedDevice == currentDevice
@@ -127,7 +147,7 @@ public final class BackgroundService extends Service {
                 if (running == this) running = null;
                 stopForeground(STOP_FOREGROUND_REMOVE);
                 stopSelfResult(startId);
-                return START_NOT_STICKY;
+                return;
             }
             ownedGeneration = requestedGeneration;
             ownedDevice = requestedDevice;
@@ -147,8 +167,6 @@ public final class BackgroundService extends Service {
                 }
             }
         }
-        // Not restarted by the system: a new process has no system running until a boot.
-        return START_NOT_STICKY;
     }
 
     private void startRingerWatch() {
@@ -221,6 +239,7 @@ public final class BackgroundService extends Service {
             AudioLink.stopLive();
             RingerLink.stopLive();
         }
+        guestStartQueue.shutdown();
         if (running == this) running = null;
         super.onDestroy();
     }

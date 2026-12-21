@@ -59,14 +59,32 @@ final class NowPlayingLink {
     }
 
     private boolean current() {
-        return running && live == this && GENERATION.get() == generation;
+        return NowPlayingConnectionState.isCurrent(running, live == this,
+                GENERATION.get() == generation);
+    }
+
+    private static synchronized boolean publishIfCurrent(NowPlayingLink link, PlaybackState state) {
+        if (!link.current()) return false;
+        PlaybackRepository.publish(state);
+        return true;
+    }
+
+    private static synchronized boolean clearIfCurrent(NowPlayingLink link, boolean wasConnected) {
+        if (!NowPlayingConnectionState.shouldClearOnDisconnect(wasConnected, link.running,
+                live == link, GENERATION.get() == link.generation)) {
+            return false;
+        }
+        PlaybackRepository.publish(PlaybackState.EMPTY);
+        return true;
     }
 
     private void loop() {
         long backoff = 500;
         while (running) {
+            boolean connectedOnce = false;
             try (HostSocket connected = HostSocket.connect(path)) {
                 socket = connected;
+                connectedOnce = true;
                 backoff = 500;
                 DataInputStream in = new DataInputStream(connected.getInputStream());
                 while (current()) {
@@ -86,15 +104,14 @@ final class NowPlayingLink {
                     }
                     android.graphics.Bitmap art = frame.artwork.length == 0 ? null
                             : BitmapFactory.decodeByteArray(frame.artwork, 0, frame.artwork.length);
-                    if (current()) {
-                        PlaybackRepository.publish(new PlaybackState(frame.title, frame.artist,
-                                frame.album, art, frame.playing, frame.known));
-                    }
+                    publishIfCurrent(this, new PlaybackState(frame.title, frame.artist,
+                            frame.album, art, frame.playing, frame.known));
                 }
             } catch (IOException e) {
                 if (current()) Log.i(TAG, "unavailable: " + e.getMessage());
             } finally {
                 socket = null;
+                clearIfCurrent(this, connectedOnce);
             }
             if (!current()) break;
             try {

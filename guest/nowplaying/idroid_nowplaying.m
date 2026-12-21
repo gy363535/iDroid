@@ -49,6 +49,7 @@ struct id_np_header {
 + (instancetype)shared;
 - (void)start;
 - (void)publish;
+- (void)requestSnapshotForGeneration:(NSUInteger)generation;
 - (void)handleControlByte:(char)value generation:(NSUInteger)generation;
 @end
 
@@ -198,11 +199,8 @@ struct id_np_header {
     dispatch_async(dispatch_get_main_queue(), ^{
       if (generation != [self currentGeneration]) return;
       enabled = YES;
-      // A new Android consumer must receive a complete snapshot even if the packet bytes are
-      // unchanged from the previous generation. The IO queue owns lastPacket; closing the old
-      // connection clears its deduplication cache.
       [self setObserving:YES];
-      [self publish];
+      [self requestSnapshotForGeneration:generation];
     });
   } else if (value == '0') {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -337,6 +335,20 @@ static NSData *limited_utf8(NSString *value, NSUInteger maxBytes, uint32_t *leng
   }
   [lastPacket release];
   lastPacket = [packet copy];
+}
+
+- (void)requestSnapshotForGeneration:(NSUInteger)generation {
+  // The kernel can replace an Android consumer on the same guest fd without a close/open or
+  // a '0' transition. Serialize cache invalidation with writes, then rebuild the complete
+  // snapshot so an unchanged track is still delivered to the newly subscribed consumer.
+  dispatch_async(ioQueue, ^{
+    if (generation != [self currentGeneration]) return;
+    [lastPacket release];
+    lastPacket = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (generation == [self currentGeneration] && enabled && observing) [self publish];
+    });
+  });
 }
 
 - (void)publish {
