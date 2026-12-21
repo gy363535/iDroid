@@ -28,13 +28,21 @@ public final class MediaWidgetProvider extends AppWidgetProvider {
 
     private static RemoteViews views(Context context, PlaybackState state) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.media_widget);
-        if (state != null && state.hasText()) {
+        boolean active = OneTouchAudio.controlsActive(context);
+        if (!active) {
+            views.setTextViewText(R.id.media_title, context.getString(R.string.media_widget_disabled));
+            views.setTextViewText(R.id.media_artist,
+                    context.getString(R.string.settings_background_audio_off));
+        } else if (state != null && state.hasText()) {
             views.setTextViewText(R.id.media_title, state.displayTitle());
             views.setTextViewText(R.id.media_artist, state.displaySubtitle());
         } else {
             views.setTextViewText(R.id.media_title, context.getString(R.string.media_widget_empty));
             views.setTextViewText(R.id.media_artist, context.getString(R.string.media_widget_empty_detail));
         }
+        views.setBoolean(R.id.media_previous, "setEnabled", active);
+        views.setBoolean(R.id.media_play_pause, "setEnabled", active);
+        views.setBoolean(R.id.media_next, "setEnabled", active);
         if (state != null && state.artwork != null) {
             views.setImageViewBitmap(R.id.media_art, state.artwork);
         } else {

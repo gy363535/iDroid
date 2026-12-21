@@ -1689,6 +1689,10 @@ void* nowplaying_main(void* arg) {
           if (client >= 0) close(client);
           client = fd;
           fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+          // Android is the subscription owner. A connected app means the guest may observe
+          // the public system player; disconnect asks it to stop publishing and end notes.
+          static const char enable = '1';
+          send(in, &enable, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
         }
       }
     }
@@ -1697,6 +1701,8 @@ void* nowplaying_main(void* arg) {
       if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
         close(client);
         client = -1;
+        static const char disable = '0';
+        send(in, &disable, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
       }
     }
     if (fds[0].revents & (POLLIN | POLLHUP | POLLERR)) {

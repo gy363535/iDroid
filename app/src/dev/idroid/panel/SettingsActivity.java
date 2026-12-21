@@ -1678,12 +1678,17 @@ public final class SettingsActivity extends Activity {
                         MicLink.toggle(this, checked);
                         button.post(this::render);
                     });
-            boolean on = OneTouchAudio.enabled(this);
-            ui.switchRow(g, getString(R.string.settings_audio_effects),
-                    getString(on ? R.string.settings_audio_effects_on
-                            : R.string.settings_audio_effects_off), on,
+            android.content.SharedPreferences panelPrefs =
+                    getSharedPreferences(OneTouchAudio.PREFS, MODE_PRIVATE);
+            boolean oneTouchOn = OneTouchAudio.backgroundEnabled(this);
+            ui.switchRow(g, getString(R.string.settings_background_audio),
+                    getString(oneTouchOn ? R.string.settings_background_audio_on
+                            : R.string.settings_background_audio_off), oneTouchOn,
                     (button, checked) -> {
-                        OneTouchAudio.setEnabled(this, checked);
+                        OneTouchAudio.setBackgroundEnabled(this, checked);
+                        // The single master switch also owns the mixer/effect path. Writing the
+                        // legacy key keeps AudioLink's existing preference read path compatible.
+                        panelPrefs.edit().putBoolean(MainActivity.AUDIO_EFFECTS, checked).apply();
                         if (checked) {
                             if (BackgroundService.isRunning() && Device.current(this) != Device.WATCH) {
                                 AudioLink reader = AudioLink.obtain(getApplicationContext(),
@@ -1694,17 +1699,18 @@ public final class SettingsActivity extends Activity {
                                 PlaybackController.start(this);
                             }
                         } else {
-                            AudioLink.stopLive();
                             NowPlayingLink.stopLive();
                             PlaybackController.stopLive();
+                            // Defer the AudioTrack rebuild/retirement across permanent focus loss.
+                            AudioLink.effectsChanged();
+                            AudioLink.stopLiveWhenIdle();
                         }
+                        MediaWidgetProvider.refresh(this);
                         button.post(this::render);
                     });
-            if (on) {
+            if (oneTouchOn) {
                 row(g, getString(R.string.settings_media_widget),
-                        getString(OneTouchAudio.widgetAdded(this)
-                                ? R.string.settings_media_widget_detail
-                                : R.string.settings_media_widget_detail),
+                        getString(R.string.settings_media_widget_detail),
                         v -> requestMediaWidgetPin());
             }
         }
@@ -1727,7 +1733,7 @@ public final class SettingsActivity extends Activity {
             android.appwidget.AppWidgetManager manager =
                     getSystemService(android.appwidget.AppWidgetManager.class);
             if (manager == null || !manager.isRequestPinAppWidgetSupported()) return;
-            OneTouchAudio.setWidgetDeclined(this, false);
+            // A manual retry must not clear the one-shot automatic-prompt marker.
             android.content.ComponentName provider =
                     new android.content.ComponentName(this, MediaWidgetProvider.class);
             manager.requestPinAppWidget(provider, null, null);

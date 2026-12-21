@@ -7,27 +7,29 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-/** Preferences and gating for the one-touch audio / background playback experience. */
+/** Preferences for background playback, media controls and widget prompting. */
 final class OneTouchAudio {
     static final String PREFS = "panel";
-    static final String WIDGET_DECLINED = "media-widget-pin-declined";
+    static final String BACKGROUND_AUDIO = "background_audio";
+    static final String WIDGET_AUTO_ASKED = "media-widget-auto-asked";
 
     private OneTouchAudio() {}
 
-    static boolean enabled(Context context) {
-        return prefs(context).getBoolean(MainActivity.AUDIO_EFFECTS, false);
+    /** Independent from the legacy mixer/OEM-effects preference. */
+    static boolean backgroundEnabled(Context context) {
+        return prefs(context).getBoolean(BACKGROUND_AUDIO, false);
     }
 
-    static void setEnabled(Context context, boolean enabled) {
-        prefs(context).edit().putBoolean(MainActivity.AUDIO_EFFECTS, enabled).apply();
+    static void setBackgroundEnabled(Context context, boolean enabled) {
+        prefs(context).edit().putBoolean(BACKGROUND_AUDIO, enabled).apply();
     }
 
-    static boolean widgetDeclined(Context context) {
-        return prefs(context).getBoolean(WIDGET_DECLINED, false);
+    static boolean autoPromptAsked(Context context) {
+        return prefs(context).getBoolean(WIDGET_AUTO_ASKED, false);
     }
 
-    static void setWidgetDeclined(Context context, boolean declined) {
-        prefs(context).edit().putBoolean(WIDGET_DECLINED, declined).apply();
+    static void setAutoPromptAsked(Context context, boolean asked) {
+        prefs(context).edit().putBoolean(WIDGET_AUTO_ASKED, asked).apply();
     }
 
     static boolean widgetAdded(Context context) {
@@ -37,8 +39,12 @@ final class OneTouchAudio {
         return ids != null && ids.length > 0;
     }
 
+    static boolean controlsActive(Context context) {
+        return backgroundEnabled(context) && Kernel.started();
+    }
+
     static boolean shouldAskForWidget(Context context) {
-        return enabled(context) && !widgetAdded(context) && !widgetDeclined(context)
+        return backgroundEnabled(context) && !widgetAdded(context) && !autoPromptAsked(context)
                 && AppWidgetManager.getInstance(context.getApplicationContext())
                         .isRequestPinAppWidgetSupported();
     }

@@ -8,58 +8,68 @@ import android.util.Log;
 
 import java.io.DataInputStream;
 import java.io.EOFException;
-import java.io.File;
 import java.io.IOException;
+import java.util.concurrent.atomic.AtomicLong;
 
-/**
- * Client for the guest Now Playing relay ({@code nowplaying.sock}).
- *
- * <p>The wire record is length-framed little-endian bytes:
- * magic 'IDNM', total u32, flags u32, title/artist/album/art lengths u32, then the UTF-8
- * strings and encoded artwork. The guest source is the public system music-player API only.
- */
+/** Client for the length-framed guest Now Playing relay ({@code nowplaying.sock}). */
 final class NowPlayingLink {
     private static final String TAG = "iDroidNowPlaying";
+    private static final AtomicLong GENERATION = new AtomicLong();
 
     private static NowPlayingLink live;
 
     private final Context app;
-    private final File path;
+    private final java.io.File path;
+    private final long generation;
     private volatile boolean running = true;
+    private volatile HostSocket socket;
     private Thread thread;
 
     private NowPlayingLink(Context context) {
         app = context.getApplicationContext();
         path = socketPath(app);
+        generation = GENERATION.incrementAndGet();
     }
 
-    static File socketPath(Context context) {
-        return new File(Kernel.home(context), "nowplaying.sock");
+    static java.io.File socketPath(Context context) {
+        return new java.io.File(Kernel.home(context), "nowplaying.sock");
     }
 
     static synchronized void start(Context context) {
         if (live != null) return;
-        live = new NowPlayingLink(context);
-        live.thread = new Thread(live::loop, "nowplaying-link");
-        live.thread.setDaemon(true);
-        live.thread.start();
+        NowPlayingLink link = new NowPlayingLink(context);
+        live = link;
+        link.thread = new Thread(link::loop, "nowplaying-link");
+        link.thread.setDaemon(true);
+        link.thread.start();
     }
 
     static synchronized void stopLive() {
-        if (live == null) return;
         NowPlayingLink link = live;
         live = null;
+        if (link == null) return;
         link.running = false;
+        GENERATION.incrementAndGet();
+        HostSocket s = link.socket;
+        if (s != null) {
+            try { s.close(); } catch (IOException ignored) { }
+        }
         if (link.thread != null) link.thread.interrupt();
+        PlaybackRepository.publish(PlaybackState.EMPTY);
+    }
+
+    private boolean current() {
+        return running && live == this && GENERATION.get() == generation;
     }
 
     private void loop() {
         long backoff = 500;
         while (running) {
-            try (HostSocket socket = HostSocket.connect(path)) {
+            try (HostSocket connected = HostSocket.connect(path)) {
+                socket = connected;
                 backoff = 500;
-                DataInputStream in = new DataInputStream(socket.getInputStream());
-                while (running) {
+                DataInputStream in = new DataInputStream(connected.getInputStream());
+                while (current()) {
                     byte[] header = readExact(in, NowPlayingFrame.HEADER_BYTES);
                     if (header == null) break;
                     int total = NowPlayingFrame.totalLength(header);
@@ -76,13 +86,17 @@ final class NowPlayingLink {
                     }
                     android.graphics.Bitmap art = frame.artwork.length == 0 ? null
                             : BitmapFactory.decodeByteArray(frame.artwork, 0, frame.artwork.length);
-                    PlaybackRepository.publish(new PlaybackState(frame.title, frame.artist,
-                            frame.album, art, frame.playing, frame.known));
+                    if (current()) {
+                        PlaybackRepository.publish(new PlaybackState(frame.title, frame.artist,
+                                frame.album, art, frame.playing, frame.known));
+                    }
                 }
             } catch (IOException e) {
-                if (running) Log.i(TAG, "unavailable: " + e.getMessage());
+                if (current()) Log.i(TAG, "unavailable: " + e.getMessage());
+            } finally {
+                socket = null;
             }
-            if (!running) break;
+            if (!current()) break;
             try {
                 Thread.sleep(backoff);
                 backoff = Math.min(5000, backoff * 2);

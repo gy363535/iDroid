@@ -1181,14 +1181,15 @@ public final class MainActivity extends Activity {
                 // Publish the reader only after boot succeeded, under the same lock that
                 // switchTo/guestEnded use. A stale reader stopped by an old guest can no
                 // longer be handed to this one, and a guest ending waits for this block.
-                boolean oneTouchAudio = OneTouchAudio.enabled(app);
-                if (Device.current(app) != Device.WATCH && oneTouchAudio) {
+                boolean backgroundAudio = OneTouchAudio.backgroundEnabled(app);
+                if (Device.current(app) != Device.WATCH) {
+                    // Foreground audio is unconditional. The preference only decides whether
+                    // onStop may retire this process-wide reader.
                     AudioLink reader = AudioLink.obtain(app, AudioLink.socketPath(app));
                     reader.start(app, AudioLink.socketPath(app));
                     AudioLink.effectsChanged();
                 } else {
-                    // watchOS has no speaker driver, and the foreground-only switch position
-                    // retires the shared reader when the Activity is not on screen.
+                    // watchOS installs no speaker driver; leave the reader retired.
                     AudioLink.stopLive();
                 }
                 // Ring/silent synchronization is an iPhone/iPad HID control on its dedicated
@@ -1196,7 +1197,7 @@ public final class MainActivity extends Activity {
                 // for watch/Mac/guest-end paths so it cannot outlive its guest.
                 if (Device.current(app).ios()) {
                     RingerLink.start(app);
-                    if (oneTouchAudio) {
+                    if (backgroundAudio) {
                         NowPlayingLink.start(app);
                         PlaybackController.start(app);
                     } else {
@@ -1522,14 +1523,15 @@ public final class MainActivity extends Activity {
             inputFocus(false);
         }
         if (volume != null) volume.stop();
-        if (OneTouchAudio.enabled(this)) {
+        if (OneTouchAudio.backgroundEnabled(this)) {
             // The guest keeps running in the background; its speaker link is process-wide and is
             // retired when the guest system ends, not here. Cutting it here silenced the guest
             // after Android Home / screen lock.
             maybeRequestMediaWidget();
         } else {
-            // Explicit foreground-only position: leaving the panel returns to the old lifecycle.
-            AudioLink.stopLive();
+            // Explicit foreground-only position: leave at a real drain boundary so permanent
+            // focus loss is not interrupted while a burst is still active.
+            AudioLink.stopLiveWhenIdle();
             NowPlayingLink.stopLive();
             PlaybackController.stopLive();
         }
@@ -1554,7 +1556,7 @@ public final class MainActivity extends Activity {
             if (manager == null || !manager.isRequestPinAppWidgetSupported()) return;
             // Android has no rejection callback. Record that the system confirmation was shown
             // so automatic prompting does not repeat after Home/lock; Settings can ask again.
-            OneTouchAudio.setWidgetDeclined(this, true);
+            OneTouchAudio.setAutoPromptAsked(this, true);
             manager.requestPinAppWidget(provider, null, null);
         } catch (RuntimeException ignored) {
             // Some launchers disable pinning; the Settings row remains the manual fallback.

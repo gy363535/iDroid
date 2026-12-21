@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/socket.h>
 
 #define ID_NP_DEVICE "/dev/idroid-nowplaying"
 #define ID_NP_MAGIC 0x4D4E4449u  // 'IDNM' on the wire, little endian
@@ -38,10 +39,15 @@ struct id_np_header {
 @interface IDNowPlayingReporter : NSObject {
  @public
   int fd;
+  BOOL enabled;
+  BOOL observing;
+  dispatch_source_t readSource;
+  NSData *lastPacket;
 }
 + (instancetype)shared;
 - (void)start;
 - (void)publish;
+- (void)handleControlByte:(char)value;
 @end
 
 @implementation IDNowPlayingReporter
@@ -57,7 +63,11 @@ struct id_np_header {
 
 - (instancetype)init {
   self = [super init];
-  if (self) fd = -1;
+  if (self) {
+    fd = -1;
+    enabled = NO;
+    observing = NO;
+  }
   return self;
 }
 
@@ -66,41 +76,128 @@ struct id_np_header {
                                              selector:@selector(run)
                                                object:nil];
   thread.name = @"idroid-nowplaying";
-  thread.daemon = YES;
   [thread start];
 }
 
 - (void)run {
   @autoreleasepool {
-    NSTimer *retry = [NSTimer scheduledTimerWithTimeInterval:5.0
-                                                      target:self
-                                                    selector:@selector(connectAndPublish)
-                                                    userInfo:nil
-                                                     repeats:YES];
-    [retry fire];
-    [[NSRunLoop currentRunLoop] addTimer:retry forMode:NSRunLoopCommonModes];
+    [self scheduleRetry];
     [[NSRunLoop currentRunLoop] run];
   }
 }
 
-- (void)connectAndPublish {
+- (void)scheduleRetry {
+  if (fd >= 0) return;
+  [NSTimer scheduledTimerWithTimeInterval:5.0
+                                   target:self
+                                 selector:@selector(connect)
+                                 userInfo:nil
+                                  repeats:NO];
+}
+
+- (void)connect {
+  if (fd >= 0) return;
+  // The relay is bidirectional: the host sends '1' when an Android consumer connects and
+  // '0' when it disconnects. O_RDWR is valid for the kernel's socketpair-backed device.
+  fd = open(ID_NP_DEVICE, O_RDWR | O_NONBLOCK | O_CLOEXEC);
   if (fd < 0) {
-    fd = open(ID_NP_DEVICE, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return;
+    [self scheduleRetry];
+    return;
   }
+
+  readSource = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, (uintptr_t)fd, 0,
+                                      dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+  if (!readSource) {
+    [self closeFd];
+    [self scheduleRetry];
+    return;
+  }
+  dispatch_source_set_event_handler(readSource, ^{
+    [self readControl];
+  });
+  dispatch_source_set_cancel_handler(readSource, ^{
+    // fd is closed by closeFd after the source is cancelled.
+  });
+  dispatch_resume(readSource);
+}
+
+- (void)closeFd {
+  int oldFd = fd;
+  fd = -1;
+  if (readSource) {
+    dispatch_source_cancel(readSource);
+    readSource = nil;
+  }
+  if (oldFd >= 0) close(oldFd);
+}
+
+- (void)readControl {
+  if (fd < 0) return;
+  char bytes[64];
+  while (fd >= 0) {
+    ssize_t n = read(fd, bytes, sizeof(bytes));
+    if (n > 0) {
+      for (ssize_t i = 0; i < n; ++i) [self handleControlByte:bytes[i]];
+      continue;
+    }
+    if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+      [self handleDisconnect];
+    });
+    return;
+  }
+}
+
+- (void)handleDisconnect {
+  [self closeFd];
+  [self setObserving:NO];
+  enabled = NO;
+  lastPacket = nil;
+  [self scheduleRetry];
+}
+
+- (void)handleControlByte:(char)value {
+  if (value == '1') {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (fd < 0) return;
+      enabled = YES;
+      [self setObserving:YES];
+      [self publish];
+    });
+  } else if (value == '0') {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      enabled = NO;
+      [self setObserving:NO];
+      [self publishCleared];
+    });
+  }
+}
+
+- (void)setObserving:(BOOL)shouldObserve {
+  if (observing == shouldObserve) return;
   MPMusicPlayerController *player = [MPMusicPlayerController systemMusicPlayer];
   NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-  [center removeObserver:self];
-  [center addObserver:self
-             selector:@selector(publish)
-                 name:MPMusicPlayerControllerNowPlayingItemDidChangeNotification
-               object:player];
-  [center addObserver:self
-             selector:@selector(publish)
-                 name:MPMusicPlayerControllerPlaybackStateDidChangeNotification
-               object:player];
-  [player beginGeneratingPlaybackNotifications];
-  [self publish];
+  if (shouldObserve) {
+    [center addObserver:self
+               selector:@selector(publish)
+                   name:MPMusicPlayerControllerNowPlayingItemDidChangeNotification
+                 object:player];
+    [center addObserver:self
+               selector:@selector(publish)
+                   name:MPMusicPlayerControllerPlaybackStateDidChangeNotification
+                 object:player];
+    [player beginGeneratingPlaybackNotifications];
+    observing = YES;
+  } else {
+    [center removeObserver:self
+                      name:MPMusicPlayerControllerNowPlayingItemDidChangeNotification
+                    object:player];
+    [center removeObserver:self
+                      name:MPMusicPlayerControllerPlaybackStateDidChangeNotification
+                    object:player];
+    if (observing) [player endGeneratingPlaybackNotifications];
+    observing = NO;
+  }
 }
 
 static NSData *limited_utf8(NSString *value, NSUInteger maxBytes, uint32_t *length) {
@@ -122,67 +219,128 @@ static NSData *limited_utf8(NSString *value, NSUInteger maxBytes, uint32_t *leng
   return data;
 }
 
-- (void)publish {
-  if (fd < 0) return;
-  @autoreleasepool {
-    MPMusicPlayerController *player = [MPMusicPlayerController systemMusicPlayer];
-    MPMediaItem *item = player.nowPlayingItem;
+- (NSData *)packetWithKnown:(BOOL)known
+                      title:(NSString *)title
+                     artist:(NSString *)artist
+                      album:(NSString *)album
+                    artwork:(MPMediaItemArtwork *)artwork
+                    playing:(BOOL)playing {
+  uint32_t titleLen = 0, artistLen = 0, albumLen = 0, artLen = 0;
+  NSData *titleData = limited_utf8(title, ID_NP_MAX_TEXT, &titleLen);
+  NSData *artistData = limited_utf8(artist, ID_NP_MAX_TEXT, &artistLen);
+  NSData *albumData = limited_utf8(album, ID_NP_MAX_TEXT, &albumLen);
+  NSData *art = [NSData data];
 
-    uint32_t titleLen = 0, artistLen = 0, albumLen = 0, artLen = 0;
-    NSData *title = limited_utf8([item valueForProperty:MPMediaItemPropertyTitle],
-                                 ID_NP_MAX_TEXT, &titleLen);
-    NSData *artist = limited_utf8([item valueForProperty:MPMediaItemPropertyArtist],
-                                ID_NP_MAX_TEXT, &artistLen);
-    NSData *album = limited_utf8([item valueForProperty:MPMediaItemPropertyAlbumTitle],
-                                ID_NP_MAX_TEXT, &albumLen);
-
-    NSData *art = nil;
-    MPMediaItemArtwork *artwork = [item valueForProperty:MPMediaItemPropertyArtwork];
-    if (artwork) {
-      UIImage *image = [artwork imageWithSize:CGSizeMake(160, 160)];
-      if (image) art = UIImageJPEGRepresentation(image, 0.72);
-      if (art.length > ID_NP_MAX_ART) art = nil;
+  if (known && artwork) {
+    UIImage *image = [artwork imageWithSize:CGSizeMake(160, 160)];
+    if (image) {
+      NSData *jpeg = UIImageJPEGRepresentation(image, 0.72);
+      if (jpeg.length <= ID_NP_MAX_ART) art = jpeg;
     }
-    if (!art) art = [NSData data];
-    artLen = (uint32_t)art.length;
+  }
+  artLen = (uint32_t)art.length;
 
-    uint32_t flags = 1;  // known system-player snapshot
-    if (player.playbackState == MPMusicPlaybackStatePlaying) flags |= 2;
+  uint32_t flags = known ? 1u : 0u;
+  if (known && playing) flags |= 2u;
 
-    struct id_np_header header;
-    header.magic = ID_NP_MAGIC;
-    header.total = (uint32_t)(sizeof(header) + title.length + artist.length +
-                              album.length + art.length);
-    header.flags = flags;
-    header.title_len = titleLen;
-    header.artist_len = artistLen;
-    header.album_len = albumLen;
-    header.art_len = artLen;
+  struct id_np_header header;
+  header.magic = ID_NP_MAGIC;
+  header.total = (uint32_t)(sizeof(header) + titleData.length + artistData.length +
+                            albumData.length + art.length);
+  header.flags = flags;
+  header.title_len = titleLen;
+  header.artist_len = artistLen;
+  header.album_len = albumLen;
+  header.art_len = artLen;
 
-    NSMutableData *packet = [NSMutableData dataWithCapacity:header.total];
-    [packet appendBytes:&header length:sizeof(header)];
-    [packet appendData:title];
-    [packet appendData:artist];
-    [packet appendData:album];
-    [packet appendData:art];
+  NSMutableData *packet = [NSMutableData dataWithCapacity:header.total];
+  [packet appendBytes:&header length:sizeof(header)];
+  [packet appendData:titleData];
+  [packet appendData:artistData];
+  [packet appendData:albumData];
+  [packet appendData:art];
+  return packet;
+}
 
-    const uint8_t *bytes = packet.bytes;
-    NSUInteger remaining = packet.length;
-    while (remaining > 0) {
-      ssize_t written = write(fd, bytes, remaining);
-      if (written > 0) {
-        bytes += written;
-        remaining -= (NSUInteger)written;
-      } else if (written < 0 && errno == EINTR) {
-        continue;
-      } else {
-        // EAGAIN/EPIPE: the kernel relay is absent or slow. Close and reconnect on the timer;
-        // never block iOS's media notification thread.
-        close(fd);
-        fd = -1;
-        break;
+- (void)writePacket:(NSData *)packet {
+  if (fd < 0 || [packet isEqualToData:lastPacket]) return;
+  const uint8_t *bytes = packet.bytes;
+  NSUInteger remaining = packet.length;
+  while (remaining > 0) {
+    ssize_t written = write(fd, bytes, remaining);
+    if (written > 0) {
+      bytes += written;
+      remaining -= (NSUInteger)written;
+    } else if (written < 0 && errno == EINTR) {
+      continue;
+    } else {
+      // EAGAIN/EPIPE: the kernel relay is absent or slow. Close and reconnect; never block
+      // iOS's media notification thread.
+      [self handleDisconnect];
+      return;
+    }
+  }
+  lastPacket = [packet copy];
+}
+
+- (void)publish {
+  if (!enabled || !observing || fd < 0) return;
+  @autoreleasepool {
+    NSString *title = nil;
+    NSString *artist = nil;
+    NSString *album = nil;
+    MPMediaItemArtwork *artwork = nil;
+    BOOL playing = NO;
+
+    // MPNowPlayingInfoCenter is public. On iOS it normally exposes this process's own
+    // Now Playing dictionary rather than another app's, but reading it is harmless and can
+    // help when the audio process itself is the registered Now Playing source.
+    NSDictionary *nowPlaying = [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
+    NSNumber *rate = nowPlaying[MPNowPlayingInfoPropertyPlaybackRate];
+    NSString *centerTitle = nowPlaying[MPMediaItemPropertyTitle];
+    if (centerTitle.length > 0 && rate.doubleValue > 0.0) {
+      title = centerTitle;
+      artist = nowPlaying[MPMediaItemPropertyArtist];
+      album = nowPlaying[MPMediaItemPropertyAlbumTitle];
+      artwork = nowPlaying[MPMediaItemPropertyArtwork];
+      playing = YES;
+    } else {
+      MPMusicPlayerController *player = [MPMusicPlayerController systemMusicPlayer];
+      MPMediaItem *item = player.nowPlayingItem;
+      // MPMusicPlaybackState describes the system Music player only. When it is not actively
+      // playing, a third-party app may be the active source and iOS gives us no public source
+      // attribution. Clear stale metadata instead of labelling that unknown source paused;
+      // Android then offers the generic PLAY_PAUSE transport key.
+      if (item && player.playbackState == MPMusicPlaybackStatePlaying) {
+        title = [item valueForProperty:MPMediaItemPropertyTitle];
+        artist = [item valueForProperty:MPMediaItemPropertyArtist];
+        album = [item valueForProperty:MPMediaItemPropertyAlbumTitle];
+        artwork = [item valueForProperty:MPMediaItemPropertyArtwork];
+        playing = YES;
       }
     }
+
+    BOOL known = title.length > 0;
+    NSData *packet = [self packetWithKnown:known
+                                     title:title
+                                    artist:artist
+                                     album:album
+                                   artwork:artwork
+                                   playing:playing];
+    [self writePacket:packet];
+  }
+}
+
+- (void)publishCleared {
+  if (fd < 0) return;
+  @autoreleasepool {
+    NSData *packet = [self packetWithKnown:NO
+                                     title:nil
+                                    artist:nil
+                                     album:nil
+                                   artwork:nil
+                                   playing:NO];
+    [self writePacket:packet];
   }
 }
 

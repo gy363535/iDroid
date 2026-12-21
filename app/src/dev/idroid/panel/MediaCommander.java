@@ -38,6 +38,10 @@ final class MediaCommander {
     static void key(Context context, int usage) {
         if (!ALLOWED.contains(usage)) return;
         final Context app = context.getApplicationContext();
+        if (!OneTouchAudio.controlsActive(app)) {
+            Log.i(TAG, "media key ignored while background controls are disabled");
+            return;
+        }
         IO.execute(() -> sendBlocking(app, usage));
     }
 

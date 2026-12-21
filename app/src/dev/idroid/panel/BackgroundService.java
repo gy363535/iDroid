@@ -92,7 +92,7 @@ public final class BackgroundService extends Service {
         } else {
             startForeground(NOTIFICATION, n);
         }
-        if (Device.current(this).ios() && OneTouchAudio.enabled(this)) {
+        if (Device.current(this).ios() && OneTouchAudio.backgroundEnabled(this)) {
             PlaybackController.start(this);
             NowPlayingLink.start(this);
         }
