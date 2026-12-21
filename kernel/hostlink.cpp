@@ -548,10 +548,10 @@ void* serve_client(void* arg) {
     while (true) {
       gone = client.gone;
       if (gone) break;
-      // Before the first record classifies the socket, do not scan or send an initial frame.
-      // A control-only client remains parked here for its whole lifetime: it sends HID state
-      // but never receives display, cursor, sensor, pad or LED updates.
-      if (!client.mode_known || client.control_only) {
+      // A classified control client is parked for its whole lifetime: it sends HID state but
+      // never receives display, cursor, sensor, pad or LED updates. An unclassified client may
+      // still receive the initial IDPW state below; frame scanning waits for its first record.
+      if (client.control_only) {
         pthread_cond_wait(&g_cond, &g_lock);
         continue;
       }
@@ -572,6 +572,13 @@ void* serve_client(void* arg) {
       if (!client.host_shown && g_changes - seen == g_host_changes - seen_host) {
         seen = g_changes;
         seen_host = g_host_changes;
+        continue;
+      }
+      // Display tests and PanelLink can wait for IDPW before their first input packet. Do not
+      // scan the CPU framebuffer merely because that initial power message changed `seen`; the
+      // reader broadcasts once the first record classifies this as a display or control socket.
+      if (!client.mode_known) {
+        pthread_cond_wait(&g_cond, &g_lock);
         continue;
       }
       const uint64_t now = now_us();
