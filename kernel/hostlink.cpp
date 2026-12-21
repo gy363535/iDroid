@@ -50,6 +50,7 @@ static pid_t g_audio_owner = 0;  // the process that opened the speaker (audiomx
 int g_port = kDefaultPort;
 const char* g_panel_socket = nullptr;
 const char* g_audio_socket = nullptr;
+const char* g_ringer_socket = nullptr;
 DeviceInfo boot_keyboards[kKeyboards], boot_mice[kMice], boot_gamepads[kGamepads];
 int g_refresh_hz = 60;
 
@@ -530,6 +531,7 @@ void* serve_client(void* arg) {
     pthread_mutex_lock(&g_lock);
     while (true) {
       gone = client.gone;
+      if (gone) break;
       power_changed = !gone && (sent_power != g_power || sent_brightness != g_brightness);
       sensor = (gone || power_changed) ? 0 : sensor_changed();
       cursor_img = !gone && !power_changed && !sensor && client.wants_cursor &&
@@ -726,11 +728,50 @@ int accept_link(int ls, bool unix_socket) {
   return fd;
 }
 
+// The dedicated ring/silent control socket carries only IDKY switch records. Unlike a panel
+// client it has no display writer, so a background connection cannot trigger frame scans.
+void* ringer_client_main(void* arg) {
+  pthread_setname_np(pthread_self(), "ringer-link");
+  const int fd = static_cast<int>(reinterpret_cast<intptr_t>(arg));
+  uint8_t packet[20];
+  size_t have = 0;
+  while (true) {
+    ssize_t r = recv(fd, packet + have, sizeof packet - have, 0);
+    if (r < 0 && errno == EINTR) continue;
+    if (r <= 0) break;
+    have += static_cast<size_t>(r);
+    if (have < sizeof packet) continue;
+
+    uint32_t magic, w[4];
+    memcpy(&magic, packet, sizeof magic);
+    memcpy(w, packet + sizeof magic, sizeof w);
+    have = 0;
+    if (magic != kKeyMagic || !valid_ringer_record(w[0], w[1], w[2], w[3])) break;
+
+    Input event{};
+    event.kind = Input::kKey;
+    event.a = w[0] << 16 | w[1];
+    event.b = w[2];
+    InputSink sink = g_sink.load();
+    if (!sink) {
+      // The HID owner has not installed its sink yet. Close so Android's writer reconnects
+      // and replays its current position; keeping this one open would drop the startup value.
+      logf("ikernel: ringer link closed before the HID sink is ready");
+      break;
+    }
+    sink(event);
+  }
+  close(fd);
+  return nullptr;
+}
+
 void* listen_main(void*) {
   const int ls_unix = g_panel_socket ? listen_unix(g_panel_socket, "panel", 4) : -1;
   if (ls_unix >= 0) logf("ikernel: panel link on %s", g_panel_socket);
+  const int ls_ringer = g_ringer_socket ? listen_unix(g_ringer_socket, "ringer", 2) : -1;
+  if (ls_ringer >= 0) logf("ikernel: ringer link on %s", g_ringer_socket);
   const int ls_tcp = g_port > 0 ? listen_tcp(g_port, 4, "panel") : -1;
-  if (ls_unix < 0 && ls_tcp < 0) return nullptr;
+  if (ls_unix < 0 && ls_tcp < 0 && ls_ringer < 0) return nullptr;
   if (g_shared_sensors) {
     pthread_t watcher;
     if (create_host_thread(&watcher, nullptr, sensor_watch_main, nullptr) == 0)
@@ -740,33 +781,36 @@ void* listen_main(void*) {
     // Watcher startup is independent of g_started: a failed create must retry even
     // after the listener is up, or IDPW never carries a live brightness.
     ensure_brightness_watch();
-    pollfd fds[2] = {{ls_unix, POLLIN, 0}, {ls_tcp, POLLIN, 0}};
+    pollfd fds[3] = {{ls_unix, POLLIN, 0}, {ls_tcp, POLLIN, 0}, {ls_ringer, POLLIN, 0}};
     const int timeout = g_brightness_watch_started.load(std::memory_order_acquire) ? -1 : 1000;
-    if (poll(fds, 2, timeout) < 0) {
+    if (poll(fds, 3, timeout) < 0) {
       if (errno == EINTR) continue;
       break;
     }
-    for (int i = 0; i < 2; ++i) {
-      if (!(fds[i].revents & POLLIN)) continue;
-      int fd = accept_link(fds[i].fd, i == 0);
+    for (int i = 0; i < 3; ++i) {
+      if (fds[i].fd < 0 || !(fds[i].revents & POLLIN)) continue;
+      const bool unix_socket = i != 1;
+      int fd = accept_link(fds[i].fd, unix_socket);
       if (fd < 0) {
         // Out of descriptors or memory: the connection waits rather than the loop spinning.
         if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM) usleep(100000);
         continue;
       }
-      ensure_brightness_watch();
       pthread_t thread;
-      const int err = create_host_thread(&thread, nullptr, serve_client,
+      void* (*entry)(void*) = i == 2 ? ringer_client_main : serve_client;
+      const int err = create_host_thread(&thread, nullptr, entry,
                                          reinterpret_cast<void*>(static_cast<intptr_t>(fd)));
       if (err != 0) {
-        logf("ikernel: panel link: cannot start client thread: errno %d", err);
+        logf("ikernel: %s link: cannot start client thread: errno %d", i == 2 ? "ringer" : "panel", err);
         close(fd);
         continue;
       }
+      if (i != 2) ensure_brightness_watch();
       pthread_detach(thread);
     }
   }
   if (ls_unix >= 0) close(ls_unix);
+  if (ls_ringer >= 0) close(ls_ringer);
   if (ls_tcp >= 0) close(ls_tcp);
   return nullptr;
 }
@@ -1556,7 +1600,9 @@ int volume_open(bool cloexec) {
 }
 
 void start() {
-  if (!served() || g_started.exchange(true)) return;
+  // Panel state paths stay gated on a panel/TCP listener. The explicit HID-owner start after
+  // registering its input sink may also run with only the dedicated ringer socket configured.
+  if ((!served() && !g_ringer_socket) || g_started.exchange(true)) return;
   // changed() 每帧都可能调用。仅获得启动权的线程读写重试时间，避免失败时逐帧创建线程和刷日志。
   static uint64_t retry_at = 0;
   if (retry_at && now_ms() < retry_at) {
