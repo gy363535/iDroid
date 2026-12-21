@@ -1732,6 +1732,10 @@ void* nowplaying_main(void* arg) {
         if (failed) {
           close(client);
           client = -1;
+          // Tell the guest to stop producing notifications even when the Android peer did not
+          // send an orderly disconnect byte.
+          static const char disable = '0';
+          send(in, &disable, 1, MSG_DONTWAIT | MSG_NOSIGNAL);
         }
       }
     }

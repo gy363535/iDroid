@@ -48,7 +48,6 @@ final class AudioLink {
     private static final long FOCUS_RETRY_MS = 1000;
 
     private volatile boolean running = true;
-    private volatile boolean stopAtIdle = false;
 
     // One speaker reader for the whole process, so it survives the panel Activity stopping
     // (Android Home / screen lock). The guest keeps running under BackgroundService; cutting
@@ -72,12 +71,6 @@ final class AudioLink {
         AudioLink a = live;
         live = null;  // forget first so a concurrent obtain() cannot get a dying reader
         a.stop();
-    }
-
-    /** Defer retirement until the worker reaches a real drained burst boundary. */
-    static synchronized void stopLiveWhenIdle() {
-        if (live == null) return;
-        live.stopAtIdle = true;
     }
 
     /** Haptics read the live reader's latency; there is none on watchOS or after guest end. */
@@ -297,9 +290,13 @@ final class AudioLink {
 
     /** Whether the user opted in to system audio effects (normal mixer) for guest audio. */
     private boolean systemAudioEffects() {
-        return app != null && Device.current(app) == Device.PHONE
-                && app.getSharedPreferences("panel", 0)
-                .getBoolean(MainActivity.AUDIO_EFFECTS, false);
+        if (app == null || Device.current(app) != Device.PHONE) return false;
+        android.content.SharedPreferences p = app.getSharedPreferences("panel", 0);
+        // The new master switch owns background playback. An untouched legacy install may
+        // still have only the old foreground mixer preference; preserve that path until the
+        // user explicitly changes the master switch.
+        return OneTouchAudio.backgroundEnabled(app)
+                || p.getBoolean(MainActivity.AUDIO_EFFECTS, false);
     }
 
     /**
@@ -701,8 +698,7 @@ final class AudioLink {
                                 rebuildForEffects = running && effectsEnabled != null
                                         && effectsEnabled != effects;
                             }
-                            if (rebuildForEffects || stopAtIdle) {
-                                if (stopAtIdle) running = false;
+                            if (rebuildForEffects) {
                                 try { s.close(); } catch (IOException ignored) { }
                             }
                         }
@@ -814,6 +810,7 @@ final class AudioLink {
                 // active now, so a late GAIN for a pending request is released too.
                 trackWantsFocus = false;
                 abandonFocus();
+                if (!running) unregisterRoutingObservers();
             }
             try {
                 Thread.sleep(BootWait.retryDelayMs(attempt++, 500));

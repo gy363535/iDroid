@@ -72,9 +72,9 @@ struct id_np_header {
 }
 
 - (void)start {
-  NSThread *thread = [[NSThread alloc] initWithTarget:self
-                                             selector:@selector(run)
-                                               object:nil];
+  NSThread *thread = [[[NSThread alloc] initWithTarget:self
+                                              selector:@selector(run)
+                                                object:nil] autorelease];
   thread.name = @"idroid-nowplaying";
   [thread start];
 }
@@ -126,6 +126,9 @@ struct id_np_header {
   fd = -1;
   if (readSource) {
     dispatch_source_cancel(readSource);
+    // The file descriptor is closed below; GCD's internal cancellation retain keeps the source
+    // alive until cancellation has completed.
+    dispatch_release(readSource);
     readSource = nil;
   }
   if (oldFd >= 0) close(oldFd);
@@ -152,6 +155,7 @@ struct id_np_header {
   [self closeFd];
   [self setObserving:NO];
   enabled = NO;
+  [lastPacket release];
   lastPacket = nil;
   [self scheduleRetry];
 }
@@ -161,6 +165,10 @@ struct id_np_header {
     dispatch_async(dispatch_get_main_queue(), ^{
       if (fd < 0) return;
       enabled = YES;
+      // A new Android consumer must receive a complete snapshot even if the packet bytes are
+      // unchanged from the previous generation.
+      [lastPacket release];
+      lastPacket = nil;
       [self setObserving:YES];
       [self publish];
     });
@@ -280,6 +288,7 @@ static NSData *limited_utf8(NSString *value, NSUInteger maxBytes, uint32_t *leng
       return;
     }
   }
+  [lastPacket release];
   lastPacket = [packet copy];
 }
 

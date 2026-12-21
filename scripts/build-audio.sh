@@ -34,7 +34,7 @@ ls -l "$O"
 M=build/guest-audio-mac/iDroidAudio.driver
 rm -rf "$M" && mkdir -p "$M/Contents/MacOS"
 xcrun -sdk macosx clang -arch arm64e -mmacosx-version-min=15.0 -O1 -g -Wall -Wno-unused-parameter -bundle \
-  -framework Foundation -framework CoreFoundation -framework CoreAudio guest/audio/idroid_audio.c \
+  -framework Foundation -framework CoreFoundation -framework CoreAudio -framework MediaPlayer guest/audio/idroid_audio.c \
   guest/nowplaying/idroid_nowplaying.m -o "$M/Contents/MacOS/iDroidAudio"
 rm -rf "$M/Contents/MacOS/iDroidAudio.dSYM"
 codesign -f -s - "$M/Contents/MacOS/iDroidAudio" 2>/dev/null

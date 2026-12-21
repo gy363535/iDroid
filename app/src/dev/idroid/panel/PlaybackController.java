@@ -15,7 +15,8 @@ import android.os.Looper;
 /** Process-wide MediaSession; transport keys are delivered over the HID control socket. */
 final class PlaybackController implements PlaybackRepository.Listener {
     private static final String CHANNEL = "running";
-    private static final int MEDIA_NOTIFICATION_ID = 3;
+    // Distinct from BackgroundService's foreground notification (2) and download notices.
+    private static final int MEDIA_NOTIFICATION_ID = 4001;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static PlaybackController live;
 
@@ -30,20 +31,10 @@ final class PlaybackController implements PlaybackRepository.Listener {
         session = new MediaSession(app, "iDroidGuestPlayback");
         session.setCallback(new MediaSession.Callback() {
             @Override public void onPlay() {
-                // For an unknown third-party source, PLAY_PAUSE is the only safe transport key:
-                // an explicit Play key cannot pause an app that is already producing audio.
-                if (current.known && !current.playing) {
-                    MediaCommander.key(app, PanelLink.USAGE_PLAY);
-                } else {
-                    MediaCommander.key(app, PanelLink.USAGE_PLAY_PAUSE);
-                }
+                sendTransport(PlaybackCommands.play(current.known, current.playing));
             }
             @Override public void onPause() {
-                if (current.known && current.playing) {
-                    MediaCommander.key(app, PanelLink.USAGE_PAUSE);
-                } else {
-                    MediaCommander.key(app, PanelLink.USAGE_PLAY_PAUSE);
-                }
+                sendTransport(PlaybackCommands.pause(current.known, current.playing));
             }
             @Override public void onSkipToNext() { MediaCommander.key(app, PanelLink.USAGE_NEXT); }
             @Override public void onSkipToPrevious() { MediaCommander.key(app, PanelLink.USAGE_PREVIOUS); }
@@ -141,6 +132,14 @@ final class PlaybackController implements PlaybackRepository.Listener {
                         .setShowActionsInCompactView(0, 1, 2))
                 .build();
         notifications.notify(MEDIA_NOTIFICATION_ID, notification);
+    }
+
+    private void sendTransport(PlaybackCommands.Transport transport) {
+        switch (transport) {
+            case PLAY: MediaCommander.key(app, PanelLink.USAGE_PLAY); break;
+            case PAUSE: MediaCommander.key(app, PanelLink.USAGE_PAUSE); break;
+            default: break;
+        }
     }
 
     private Notification.Action action(int icon, int label, int usage) {

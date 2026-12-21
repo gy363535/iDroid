@@ -877,6 +877,10 @@ public final class MainActivity extends Activity {
     /** Opt-in: normal AudioTrack path so system audio effects (Dolby, spatial) apply. */
     static final String AUDIO_EFFECTS = "audio-effects";
     private boolean resumed;
+    // AudioLink lifecycle generation for the currently started Activity. The boot worker and
+    // onStop serialize the check/start/stop transition on AudioLink.class so a late boot cannot
+    // resurrect a reader after the user left with background listening disabled.
+    private boolean audioStartAllowed;
 
     static boolean hasPip(android.content.Context c) {
         return c.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE);
@@ -1136,6 +1140,9 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        synchronized (AudioLink.class) {
+            audioStartAllowed = true;
+        }
         if (displayManager != null) {
             if (Build.VERSION.SDK_INT >= 36) registerDisplayListenerApi36();
             else displayManager.registerDisplayListener(displayListener, volumeHandler);
@@ -1182,15 +1189,22 @@ public final class MainActivity extends Activity {
                 // switchTo/guestEnded use. A stale reader stopped by an old guest can no
                 // longer be handed to this one, and a guest ending waits for this block.
                 boolean backgroundAudio = OneTouchAudio.backgroundEnabled(app);
-                if (Device.current(app) != Device.WATCH) {
-                    // Foreground audio is unconditional. The preference only decides whether
-                    // onStop may retire this process-wide reader.
-                    AudioLink reader = AudioLink.obtain(app, AudioLink.socketPath(app));
-                    reader.start(app, AudioLink.socketPath(app));
-                    AudioLink.effectsChanged();
-                } else {
-                    // watchOS installs no speaker driver; leave the reader retired.
-                    AudioLink.stopLive();
+                boolean foregroundAudioCurrent;
+                synchronized (AudioLink.class) {
+                    foregroundAudioCurrent = audioStartAllowed
+                            && link == startLink && !isFinishing() && !isDestroyed();
+                    if (Device.current(app) != Device.WATCH
+                            && (backgroundAudio || foregroundAudioCurrent)) {
+                        // Foreground audio is unconditional while this start generation is
+                        // current. The preference only decides whether onStop may retain it.
+                        AudioLink reader = AudioLink.obtain(app, AudioLink.socketPath(app));
+                        reader.start(app, AudioLink.socketPath(app));
+                        AudioLink.effectsChanged();
+                    } else {
+                        // Either this is a watch guest, or onStop already won the race and
+                        // background listening is off. Never leave a late boot reader running.
+                        AudioLink.stopLive();
+                    }
                 }
                 // Ring/silent synchronization is an iPhone/iPad HID control on its dedicated
                 // frame-free socket. It starts only after a successful iOS boot and is retired
@@ -1523,17 +1537,22 @@ public final class MainActivity extends Activity {
             inputFocus(false);
         }
         if (volume != null) volume.stop();
-        if (OneTouchAudio.backgroundEnabled(this)) {
-            // The guest keeps running in the background; its speaker link is process-wide and is
-            // retired when the guest system ends, not here. Cutting it here silenced the guest
-            // after Android Home / screen lock.
-            maybeRequestMediaWidget();
-        } else {
-            // Explicit foreground-only position: leave at a real drain boundary so permanent
-            // focus loss is not interrupted while a burst is still active.
-            AudioLink.stopLiveWhenIdle();
-            NowPlayingLink.stopLive();
-            PlaybackController.stopLive();
+        boolean retainAudioInBackground = OneTouchAudio.backgroundEnabled(this);
+        synchronized (AudioLink.class) {
+            audioStartAllowed = false;
+            if (retainAudioInBackground) {
+                // The guest keeps running in the background; its speaker link is process-wide and
+                // is retired when the guest system ends, not here. Cutting it here silenced the
+                // guest after Android Home / screen lock.
+                maybeRequestMediaWidget();
+            } else {
+                // Background listening is off: leave immediately even if PCM is still active.
+                // Permanent focus-loss state is burst-scoped and is abandoned with this claim;
+                // the next foreground start gets a fresh burst and focus request.
+                AudioLink.stopLive();
+                NowPlayingLink.stopLive();
+                PlaybackController.stopLive();
+            }
         }
         link.stop();
         if (homeReady != null) homeReady.stop();

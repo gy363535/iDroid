@@ -366,6 +366,7 @@
     <string name="settings_background_audio">最佳音效、背景聽歌與播控</string>
     <string name="settings_background_audio_on">走一般混音路徑以支援系統音效，切到桌面或鎖屏後繼續播放，並啟用媒體工作階段、桌面元件和 Now Playing 中繼資料通道。</string>
     <string name="settings_background_audio_off">僅前景低延遲播放；背景播放、媒體控制、元件更新和 Now Playing 通道均關閉，已新增的元件顯示為停用狀態。</string>
+    <string name="settings_background_audio_legacy">舊版系統音效選項仍僅在前景音訊生效。將總開關開啟後再關閉一次即可取代該設定；在此之前背景收聽和媒體控制仍關閉。</string>
     <string name="settings_media_widget">新增桌面播控元件</string>
     <string name="settings_media_widget_detail">在桌面顯示標題、演出者、封面和播放控制。Android 會要求確認；若關閉提示，可隨時從這裡手動新增。</string>
     <string name="media_widget_title">iDroid 播控</string>

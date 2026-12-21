@@ -243,6 +243,7 @@
     <string name="settings_background_audio">最佳音效、后台听歌与播控</string>
     <string name="settings_background_audio_on">走普通混音路径以支持系统音效，切到桌面或锁屏后继续播放，并启用媒体会话、桌面组件和 Now Playing 元数据通道。</string>
     <string name="settings_background_audio_off">仅前台低延迟播放；后台播放、媒体控制、组件更新和 Now Playing 通道均关闭，已添加的组件显示不可用状态。</string>
+    <string name="settings_background_audio_legacy">旧版系统音效选项仍仅在前台音频生效。将总开关打开后再关闭一次即可替换该设置；在此之前后台收听和媒体控制仍关闭。</string>
     <string name="settings_media_widget">添加桌面播控组件</string>
     <string name="settings_media_widget_detail">在桌面显示标题、歌手、封面和播放按钮。系统会先请求确认；若曾拒绝，可从这里重新添加。</string>
     <string name="media_widget_title">iDroid 播控</string>

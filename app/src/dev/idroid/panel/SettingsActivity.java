@@ -1111,9 +1111,15 @@ public final class SettingsActivity extends Activity {
                 indexSetting(R.string.mic_input,
                         "microphone audio input 麦克风 录音 语音", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
-                indexSetting(R.string.settings_audio_effects,
-                        "audio effects sound equalizer 音效 声音 均衡器", Page.HARDWARE,
-                        R.drawable.ic_ui_home_hardware, blue);
+                indexSetting(R.string.settings_background_audio,
+                        "audio effects sound equalizer background listen playback media "
+                                + "dolby atmos 音效 声音 均衡器 后台 听歌 播放 播控 杜比 全景声",
+                        Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
+                if (OneTouchAudio.backgroundEnabled(this)) {
+                    indexSetting(R.string.settings_media_widget,
+                            "home screen widget now playing media controls 桌面 组件 小部件 播控",
+                            Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
+                }
             }
             if (ios) {
                 indexSetting(R.string.settings_privilege,
@@ -1681,9 +1687,13 @@ public final class SettingsActivity extends Activity {
             android.content.SharedPreferences panelPrefs =
                     getSharedPreferences(OneTouchAudio.PREFS, MODE_PRIVATE);
             boolean oneTouchOn = OneTouchAudio.backgroundEnabled(this);
+            boolean legacyForegroundEffects = !oneTouchOn
+                    && panelPrefs.getBoolean(MainActivity.AUDIO_EFFECTS, false);
+            int backgroundDetail = oneTouchOn ? R.string.settings_background_audio_on
+                    : legacyForegroundEffects ? R.string.settings_background_audio_legacy
+                    : R.string.settings_background_audio_off;
             ui.switchRow(g, getString(R.string.settings_background_audio),
-                    getString(oneTouchOn ? R.string.settings_background_audio_on
-                            : R.string.settings_background_audio_off), oneTouchOn,
+                    getString(backgroundDetail), oneTouchOn,
                     (button, checked) -> {
                         OneTouchAudio.setBackgroundEnabled(this, checked);
                         // The single master switch also owns the mixer/effect path. Writing the
@@ -1701,9 +1711,9 @@ public final class SettingsActivity extends Activity {
                         } else {
                             NowPlayingLink.stopLive();
                             PlaybackController.stopLive();
-                            // Defer the AudioTrack rebuild/retirement across permanent focus loss.
-                            AudioLink.effectsChanged();
-                            AudioLink.stopLiveWhenIdle();
+                            // The user explicitly left the master off while this external settings
+                            // page has the Activity stopped; retire output immediately.
+                            AudioLink.stopLive();
                         }
                         MediaWidgetProvider.refresh(this);
                         button.post(this::render);

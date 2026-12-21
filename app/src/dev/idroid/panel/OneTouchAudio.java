@@ -40,7 +40,7 @@ final class OneTouchAudio {
     }
 
     static boolean controlsActive(Context context) {
-        return backgroundEnabled(context) && Kernel.started();
+        return backgroundEnabled(context) && Kernel.guestAlive();
     }
 
     static boolean shouldAskForWidget(Context context) {
