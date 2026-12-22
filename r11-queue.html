@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PR4358 Queue Evidence</title>
+<style>
+html,body{margin:0;height:100%;background:#0b1020;color:#f7f9ff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+body{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:22px;padding:34px;box-sizing:border-box;text-align:center}
+#track{font-size:82px;font-weight:900;letter-spacing:3px;line-height:1}
+#title{font-size:28px;font-weight:750;color:#dce7ff}
+#state{font-size:34px;font-weight:850;color:#78e3a8}
+#time{font-size:28px;color:#aeb9d2;font-variant-numeric:tabular-nums}
+#events{width:min(92vw,760px);min-height:132px;max-height:210px;overflow:hidden;border-radius:22px;background:#151c30;padding:18px 20px;box-sizing:border-box;font-size:22px;line-height:1.45;color:#ffd98a;text-align:left;word-break:break-all}
+button{width:330px;height:100px;border:0;border-radius:28px;background:#2f6bff;color:white;font-size:38px;font-weight:900}
+.row{display:flex;gap:16px}.small{width:158px;background:#29344f;font-size:30px}
+</style>
+</head>
+<body>
+<div id="track">TRACK A</div>
+<div id="title">PR4358 queue / 392 Hz</div>
+<div id="state">paused</div>
+<div id="time">0.0 / 30.0</div>
+<div id="events">waiting for user play</div>
+<div class="row">
+  <button class="small" id="prev">上一首</button>
+  <button id="play">播放</button>
+  <button class="small" id="next">下一首</button>
+</div>
+<audio id="audio" preload="auto" playsinline></audio>
+<script>
+(function(){
+  const base='https://github.com/gy363535/iDroid/releases/download/pr4221-evidence-80abd/';
+  const tracks=[
+    {src:base+'track-a-392.wav',label:'TRACK A',title:'PR4358 Track A',artist:'392 Hz queue tone'},
+    {src:base+'track-b-523.wav',label:'TRACK B',title:'PR4358 Track B',artist:'523 Hz queue tone'}
+  ];
+  let index=0;
+  const audio=document.getElementById('audio');
+  const trackEl=document.getElementById('track'),titleEl=document.getElementById('title'),
+        stateEl=document.getElementById('state'),timeEl=document.getElementById('time'),eventsEl=document.getElementById('events');
+  window.__pr4358Events=[];
+  function record(name){
+    const at=new Date().toISOString().slice(11,23);
+    const line=at+' '+name+' idx='+index+' t='+audio.currentTime.toFixed(2)+' paused='+audio.paused;
+    window.__pr4358Events.push(line);
+    if(window.__pr4358Events.length>8) window.__pr4358Events.shift();
+    eventsEl.innerHTML=window.__pr4358Events.map(x=>x.replace(/</g,'&lt;')).join('<br>');
+    document.title=name+' '+index+' '+audio.currentTime.toFixed(1);
+  }
+  function metadata(){
+    if(!('mediaSession' in navigator))return;
+    navigator.mediaSession.metadata=new MediaMetadata({title:tracks[index].title,artist:tracks[index].artist,album:'PR4358 real queue'});
+    navigator.mediaSession.playbackState=audio.paused?'paused':'playing';
+  }
+  function render(){
+    const t=tracks[index];
+    trackEl.textContent=t.label;titleEl.textContent=t.title+' / '+t.artist;
+    stateEl.textContent=audio.paused?'paused':'playing';
+    timeEl.textContent=audio.currentTime.toFixed(1)+' / 30.0';
+    metadata();
+  }
+  async function play(){record('media-play');try{await audio.play();record('play-resolved');}catch(e){record('play-rejected '+e.name);}render();}
+  function pause(){record('media-pause');audio.pause();render();}
+  function toggle(){audio.paused?play():pause();}
+  function load(next,autoplay,cmd){
+    index=(next+tracks.length)%tracks.length;
+    audio.src=tracks[index].src+'?r11='+Date.now();audio.load();
+    record(cmd||'load');render();
+    if(autoplay)audio.play().then(()=>record('switch-play-resolved')).catch(e=>record('switch-rejected '+e.name));
+  }
+  function next(){load(index+1,!audio.paused,'nexttrack');}
+  function previous(){
+    if(audio.currentTime>3&&!audio.ended){audio.currentTime=0;record('previoustrack-restart');render();}
+    else load(index-1,!audio.paused,'previoustrack');
+  }
+  document.getElementById('play').addEventListener('click',toggle);
+  document.getElementById('next').addEventListener('click',next);
+  document.getElementById('prev').addEventListener('click',previous);
+  ['play','pause','playing','timeupdate','ended','loadedmetadata'].forEach(ev=>audio.addEventListener(ev,()=>{if(ev!=='timeupdate')record('audio-'+ev);render();}));
+  if('mediaSession' in navigator){
+    for(const [action,fn] of [['play',play],['pause',pause],['stop',pause],['nexttrack',next],['previoustrack',previous]]){
+      try{navigator.mediaSession.setActionHandler(action,fn);record('handler-'+action);}catch(e){record('handler-fail-'+action);}
+    }
+  } else record('no-mediaSession');
+  load(0,false,'ready');setInterval(render,200);
+})();
+</script>
+</body>
+</html>
