@@ -28,7 +28,7 @@
     <button id="play">播放</button>
     <button class="small" id="next">下一首</button>
   </div>
-  <audio id="audio" preload="auto" playsinline></audio>
+  <audio id="audio" preload="auto" playsinline loop></audio>
 <script>
 (function(){
   const tracks = [
@@ -56,7 +56,7 @@
     });
     navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
   }
-  function render(){
+  function render(){ document.getElementById("play").textContent = audio.paused ? "播放" : "暂停";
     trackEl.textContent = index === 0 ? 'TRACK A' : 'TRACK B';
     titleEl.textContent = tracks[index].title + ' / ' + tracks[index].artist;
     stateEl.textContent = audio.paused ? 'paused' : 'playing';
@@ -105,3 +105,4 @@
 </script>
 </body>
 </html>
+
