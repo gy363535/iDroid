@@ -336,9 +336,25 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   `locationd` can use the receiver. It resumes from the latest Android fix two seconds after
   the last receiver disconnects, allowing a short reconnect. Apps still ask `locationd`,
   which answers as the user allowed each of them.
-- **Audio (`AudioLink.java`).** Plays speaker audio from the audio link through an Android
-  `AudioTrack` while the app is on screen. iOS controls its own volume with the volume keys,
-  and Android's media volume scales on top.
+- **Audio (`AudioLink.java`).** A process-wide reader plays speaker audio from the audio link
+  through an Android `AudioTrack` after a successful boot, including while the panel is in the
+  background; it is retired on guest end, shutdown or device switch. On iPhone/iPad guests, the
+  reader registers its own audio/input routing callbacks for its full lifetime, enumerates a
+  controller headset before each track is routed, and replaces or clears that route after
+  background plug/unplug changes. iOS controls its own volume with the volume keys,
+  and Android's media volume scales on top. The optional system-effects path uses the normal
+  mixer so OEM processing such as Dolby Atmos can apply; the default low-latency path preserves
+  haptic-sync timing.
+- **Ring/silent state (`RingerLink.java`).** After an iPhone/iPad boot, the process publishes one
+  logical control channel and atomically seeds Android's current mode. Activity and
+  background-service broadcasts only update volatile state and enqueue writes on a background
+  writer thread. The channel connects to a dedicated `ringer.sock` (`--ringer-socket`) served by
+  the same HID-owning guest process as the panel; it carries only the 20-byte `IDKY` ringer
+  record and has no display writer, so background synchronization cannot trigger frame scans
+  or act as a visible panel client. A record that arrives before the HID sink is installed is
+  closed at the server so the writer reconnects and replays its latest position. A blocked read
+  detects EOF and reconnects with backoff, panel reconnection wakes a sleeping retry and replays
+  the current position, and guest end or device switch closes the channel.
 - **Haptics (`HapticLink.java`).** iOS synthesizes its haptics as a waveform and plays it on an
   audio device with the UID `Actuator`, which the speaker's driver has too (`guest/audio`). The
   driver opens `/dev/idroid-haptic` while iOS runs that device, and `ikernel` connects it to

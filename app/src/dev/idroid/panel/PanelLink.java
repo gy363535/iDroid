@@ -98,8 +98,6 @@ final class PanelLink {
     private volatile HostSocket socket;
     private OutputStream output;
     private boolean firstTouch;
-    private volatile boolean ringer = true;  // the ring/silent switch: at ring (ringer())
-    private volatile boolean ringerSet;      // true once ringer() has recorded the phone's mode
     final Keyboard keyboard = new Keyboard(this);
     private Thread reader, writer;
 
@@ -301,18 +299,6 @@ final class PanelLink {
         outgoing.cancelText();
     }
 
-    /** The ring/silent switch's position: at ring, or at silent. Each new server is told it. */
-    void ringer(boolean ring) {
-        if (ringerSet && ringer == ring) return;
-        ringer = ring;
-        ringerSet = true;
-        sendRinger();
-    }
-
-    private void sendRinger() {  // the telephony page's Ringer key, down at ring
-        hidKey(0x0B, 0x2E, ringer);
-    }
-
     synchronized void keyboardKey(long nanos, int slot, int page, int usage, boolean down) {
         if (!running || socket == null) return;
         sample(nanos, KEYBOARD_KEY).putInt(slot).putInt(page).putInt(usage).putInt(down ? 1 : 0);
@@ -439,7 +425,10 @@ final class PanelLink {
                     packet(CURSOR_OPT_IN).putInt(1).putInt(0).putInt(0).putInt(0);
                     packet(COLOR_OPT_IN).putInt(1).putInt(0).putInt(0).putInt(0);
                 }
-                sendRinger();
+                // The ring/silent switch uses RingerLink's dedicated ordered control socket.
+                // A panel reconnect can coincide with a guest HID-service restart, so ask that
+                // channel to replay its latest value and leave backoff immediately if disconnected.
+                RingerLink.refreshIfActive();
                 sensors.seedHostOrientation();
                 keyboard.connected();
                 gamepad.connected(this);

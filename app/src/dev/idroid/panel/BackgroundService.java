@@ -9,6 +9,8 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
 import android.os.IBinder;
 import android.util.Log;
 
@@ -26,6 +28,10 @@ public final class BackgroundService extends Service {
     private static final int NOTIFICATION = 2;
 
     private static volatile BackgroundService running;
+
+    // Android's ring/silent switch is iOS's ring/silent toggle. Observe it from the service
+    // so it keeps following the guest while the panel Activity is in the background.
+    private android.content.BroadcastReceiver ringerMode;
 
     static void start(Context c) {
         try {
@@ -47,6 +53,14 @@ public final class BackgroundService extends Service {
     }
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        // startForegroundService is sent on every successful boot, so onStartCommand runs
+        // many times for one service instance. The Android switch has to be watched once.
+        startRingerWatch();
+    }
+
+    @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         running = this;
         CharSequence title = Device.current(this).words(getString(R.string.running_title));
@@ -63,9 +77,42 @@ public final class BackgroundService extends Service {
                 .setContentIntent(open)
                 .setOngoing(true)
                 .build();
-        startForeground(NOTIFICATION, n);
+        if (Build.VERSION.SDK_INT >= 29) {
+            // watchOS has no guest speaker driver and starts no AudioLink; do not claim an
+            // active media-playback FGS type for that guest. Phone/tablet guests use the type
+            // while the boot service keeps their process and audio alive.
+            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+            if (Device.current(this) != Device.WATCH)
+                type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+            startForeground(NOTIFICATION, n, type);
+        } else {
+            startForeground(NOTIFICATION, n);
+        }
         // Not restarted by the system: a new process has no system running until a boot.
         return START_NOT_STICKY;
+    }
+
+    private void startRingerWatch() {
+        if (ringerMode != null) return;
+        ringerMode = new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context c, Intent intent) {
+                boolean ring = ((android.media.AudioManager) c.getSystemService(Context.AUDIO_SERVICE))
+                        .getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL;
+                // A broadcast runs on Android's main thread. It only updates a channel that
+                // a successful boot already started; it must not create one after guest end.
+                RingerLink.updateIfActive(ring);
+            }
+        };
+        android.content.IntentFilter f =
+                new android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
+        try {
+            if (Build.VERSION.SDK_INT >= 33)
+                registerReceiver(ringerMode, f, Context.RECEIVER_NOT_EXPORTED);
+            else registerReceiver(ringerMode, f);
+        } catch (RuntimeException e) {
+            ringerMode = null;
+            Log.w("iDroid", "cannot watch Android's ring/silent switch", e);
+        }
     }
 
     @Override
@@ -101,6 +148,11 @@ public final class BackgroundService extends Service {
 
     @Override
     public void onDestroy() {
+        if (ringerMode != null) {
+            try { unregisterReceiver(ringerMode); }
+            catch (IllegalArgumentException ignored) { }
+            ringerMode = null;
+        }
         if (running == this) running = null;
         super.onDestroy();
     }
