@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PR4358 r14 media queue</title>
+<style>
+html,body{margin:0;height:100%;background:#0b1020;color:#f7f9ff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+body{display:flex;flex-direction:column;align-items:center;gap:10px;padding:64px 22px 22px;box-sizing:border-box;text-align:center}
+#track{font-size:60px;font-weight:900;line-height:.95}#title{font-size:22px;font-weight:750;color:#dce7ff}
+#state{font-size:29px;font-weight:850;color:#78e3a8}#time{font-size:23px;color:#aeb9d2}
+#events{width:min(94vw,820px);height:270px;overflow:hidden;border-radius:20px;background:#151c30;padding:13px 15px;box-sizing:border-box;font-size:18px;line-height:1.38;color:#ffd98a;text-align:left;word-break:break-all}
+.row{display:flex;gap:13px}button{width:270px;height:78px;border:0;border-radius:23px;background:#2f6bff;color:#fff;font-size:32px;font-weight:900}.small{width:132px;background:#29344f;font-size:26px}
+</style>
+</head>
+<body>
+<div id="track">TRACK A</div><div id="title">PR4358 HTMLMedia queue / 392 Hz loop</div>
+<div id="state">paused</div><div id="time">elapsed 0.0s</div><div id="events">waiting for user play</div>
+<div class="row"><button class="small" id="prev">上一首</button><button id="play">播放</button><button class="small" id="next">下一首</button></div>
+<script>
+(function(){
+ const tracks=[{label:'TRACK A',title:'PR4358 Media Track A',freq:392},{label:'TRACK B',title:'PR4358 Media Track B',freq:523.25}];
+ const $=id=>document.getElementById(id), store='pr4358-r14-events-v1';
+ let index=0, audio=new Audio(), running=false, elapsed=0, runStart=0, events=[];
+ audio.loop=true; audio.preload='auto';
+ try{events=JSON.parse(localStorage.getItem(store)||'[]');if(!Array.isArray(events))events=[]}catch(e){events=[]}
+ function now(){return new Date().toISOString().slice(11,23)}
+ function makeWav(freq){
+  const sr=22050,n=sr,buf=new ArrayBuffer(44+n*2),v=new DataView(buf);
+  function s(o,x){v.setInt16(o,x,true)} function u(o,x){v.setUint32(o,x,true)}
+  const ws='RIFF'; for(let i=0;i<4;i++)v.setUint8(i,ws.charCodeAt(i)); u(4,36+n*2);
+  'WAVEfmt '.split('').forEach((c,i)=>v.setUint8(8+i,c.charCodeAt(0))); u(16,16);v.setUint16(20,1,true);v.setUint16(22,1,true);u(24,sr);u(28,sr*2);v.setUint16(32,2,true);v.setUint16(34,16,true);
+  'data'.split('').forEach((c,i)=>v.setUint8(36+i,c.charCodeAt(0)));u(40,n*2);
+  for(let i=0;i<n;i++){const env=Math.min(1,i/300,(n-i)/300);s(44+i*2,Math.round(Math.sin(2*Math.PI*freq*i/sr)*0.18*env*32767))}
+  return new Blob([buf],{type:'audio/wav'});
+ }
+ const urls=tracks.map(t=>URL.createObjectURL(makeWav(t.freq)));
+ function log(n){const line=now()+' '+n+' idx='+index+' t='+currentTime().toFixed(2)+' running='+running+' ready='+audio.readyState+' ct='+audio.currentTime.toFixed(2)+' f='+tracks[index].freq;events.push(line);if(events.length>80)events.shift();try{localStorage.setItem(store,JSON.stringify(events))}catch(e){}renderEvents();console.log('PR4358_EVT '+line)}
+ function renderEvents(){$('events').innerHTML=events.map(x=>x.replace(/</g,'&lt;')).join('<br>');$('events').scrollTop=$('events').scrollHeight}
+ function currentTime(){if(running)return elapsed+(performance.now()-runStart)/1000;return elapsed}
+ function meta(){if(!('mediaSession' in navigator))return;try{navigator.mediaSession.metadata=new MediaMetadata({title:tracks[index].title,artist:'PR4358 real HTMLMedia queue',album:'PR4358'});navigator.mediaSession.playbackState=running?'playing':'paused'}catch(e){}}
+ function render(){const t=tracks[index];$('track').textContent=t.label;$('title').textContent=t.title+' / '+t.freq+' Hz loop';$('state').textContent=running?'playing':'paused';$('time').textContent='elapsed '+currentTime().toFixed(1)+'s';$('play').textContent=running?'暂停':'播放';meta()}
+ async function play(){log('media-play');try{if(!audio.src)audio.src=urls[index];await audio.play();elapsed=currentTime();runStart=performance.now();running=true;log('play-resolved')}catch(e){running=false;log('play-rejected '+e.name+' '+e.message)}render()}
+ function pause(){log('media-pause');if(running){elapsed=currentTime();runStart=0}running=false;audio.pause();render()}
+ function toggle(){running?pause():play()}
+ function load(i,auto,cmd){index=(i+tracks.length)%tracks.length;elapsed=0;audio.src=urls[index];audio.load();log(cmd||'switch');render();if(auto)play()}
+ function next(){load(index+1,running,'nexttrack')} function prev(){load(index-1,running,'previoustrack')}
+ $('play').onclick=toggle;$('next').onclick=next;$('prev').onclick=prev;
+ ['play','pause','nexttrack','previoustrack','stop'].forEach(a=>{try{navigator.mediaSession.setActionHandler(a,a==='nexttrack'?next:a==='previoustrack'?prev:a==='pause'||a==='stop'?pause:play);console.log('PR4358_HANDLER '+a)}catch(e){log('handler-fail-'+a)}});
+ ['play','playing','pause','ended','waiting','canplay','error'].forEach(e=>audio.addEventListener(e,()=>log('audio-'+e)));
+ document.addEventListener('visibilitychange',()=>log('visibility-'+document.visibilityState));window.addEventListener('pagehide',()=>log('pagehide'));window.addEventListener('pageshow',()=>log('pageshow'));
+ renderEvents();render();setInterval(render,250);
+})();
+</script>
+</body></html>
