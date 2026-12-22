@@ -6,7 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-/** Widget and notification transport actions. All work is off the main thread in MediaCommander. */
+/** Notification transport actions. All socket work is off the main thread in MediaCommander. */
 public final class MediaActionReceiver extends BroadcastReceiver {
     static final String ACTION_MEDIA_KEY = "dev.idroid.panel.action.MEDIA_KEY";
     static final String EXTRA_USAGE = "usage";

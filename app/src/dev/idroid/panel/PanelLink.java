@@ -257,6 +257,13 @@ final class PanelLink {
         hidKey(PAGE_CONSUMER, usage, down);
     }
 
+    /** Atomically taps a consumer key on the visible connection when it is live. */
+    boolean mediaTapIfConnected(int usage) {
+        if (!running || socket == null) return false;
+        keyPair(PAGE_CONSUMER, usage, true, usage, false);
+        return true;
+    }
+
     /** Sends a HID key press/release on any usage page (0x07 keyboard, 0x0C consumer). */
     synchronized void hidKey(int page, int usage, boolean down) {
         if (!running || socket == null) return;

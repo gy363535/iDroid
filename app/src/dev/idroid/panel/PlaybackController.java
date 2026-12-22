@@ -106,6 +106,7 @@ final class PlaybackController {
             live = null;
             controller.session.setActive(false);
             controller.session.release();
+            MediaCommander.deactivate();
             if (controller.notifications != null) {
                 controller.notifications.cancel(MEDIA_NOTIFICATION_ID);
             }

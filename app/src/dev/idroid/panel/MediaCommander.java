@@ -5,7 +5,9 @@ package dev.idroid.panel;
 import android.content.Context;
 import android.util.Log;
 
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.Arrays;
@@ -17,9 +19,11 @@ import java.util.concurrent.Executors;
 /**
  * Sends consumer-page keys over the existing panel HID socket.
  *
- * <p>A background action uses a short-lived input-only panel connection. The IDNP record asks
- * ikernel not to deliver display frames to this auxiliary client; the kernel's ordinary panel
- * input reader still accepts the same IDKY records used by the visible Activity.
+ * <p>While the visible panel is connected its ordered output queue is reused. Background actions
+ * use one persistent input-only connection: IDNP asks ikernel not to deliver host-shown pictures,
+ * and a drain thread reads any records the server still sends. Reconnecting for every tap would
+ * make each key pay the new client's initial scan/conversion cost, so the connection is retained
+ * while media controls are active and closed when background playback is retired.
  */
 final class MediaCommander {
     private static final String TAG = "iDroidMedia";
@@ -35,7 +39,23 @@ final class MediaCommander {
         return t;
     });
 
+    private static volatile WeakReference<PanelLink> foreground = new WeakReference<>(null);
+    private static BackgroundConnection background;
+
     private MediaCommander() {}
+
+    static void attachForeground(PanelLink link) {
+        foreground = new WeakReference<>(link);
+    }
+
+    static void detachForeground(PanelLink link) {
+        PanelLink current = foreground.get();
+        if (current == null || current == link) foreground.clear();
+    }
+
+    static void deactivate() {
+        IO.execute(MediaCommander::closeBackground);
+    }
 
     static void key(Context context, int usage) {
         if (!ALLOWED.contains(usage)) return;
@@ -44,20 +64,43 @@ final class MediaCommander {
             Log.i(TAG, "media key ignored while background controls are disabled");
             return;
         }
-        IO.execute(() -> sendBlocking(app, usage));
+
+        // The visible Activity already owns an ordered panel connection and its writer thread.
+        PanelLink visibleLink = foreground.get();
+        if (visibleLink != null && visibleLink.mediaTapIfConnected(usage)) return;
+
+        IO.execute(() -> sendBackground(app, usage));
     }
 
-    private static void sendBlocking(Context app, int usage) {
-        // A click is a short down/up pair on the existing panel input protocol.
-        try (HostSocket socket = HostSocket.connect(PanelLink.socketPath(app))) {
-            OutputStream out = socket.getOutputStream();
+    private static void sendBackground(Context app, int usage) {
+        if (!OneTouchAudio.controlsActive(app)) return;
+        BackgroundConnection connection = background;
+        try {
+            if (connection == null || connection.closed) {
+                closeBackground();
+                connection = new BackgroundConnection(
+                        HostSocket.connect(PanelLink.socketPath(app)));
+                connection.startDrain();
+                background = connection;
+            }
+
+            OutputStream out = connection.socket.getOutputStream();
             out.write(noPicturesFrame());
             out.write(keyFrame(usage, true));
             out.write(keyFrame(usage, false));
             out.flush();
         } catch (Exception e) {
             Log.i(TAG, "media HID unavailable: " + e.getMessage());
+            // Do not retry after a failed write: a partial down/up pair could double-toggle.
+            if (connection != null) connection.close();
+            if (background == connection) background = null;
         }
+    }
+
+    private static void closeBackground() {
+        BackgroundConnection connection = background;
+        background = null;
+        if (connection != null) connection.close();
     }
 
     private static byte[] noPicturesFrame() {
@@ -72,5 +115,40 @@ final class MediaCommander {
         ByteBuffer buffer = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN);
         buffer.putInt(magic).putInt(a).putInt(b).putInt(c).putInt(d);
         return buffer.array();
+    }
+
+    /** Reads and discards server records so a background client never blocks panel output. */
+    private static final class BackgroundConnection {
+        private final HostSocket socket;
+        private volatile boolean closed;
+
+        BackgroundConnection(HostSocket socket) {
+            this.socket = socket;
+        }
+
+        void startDrain() {
+            Thread reader = new Thread(() -> {
+                byte[] buffer = new byte[4096];
+                try (InputStream in = socket.getInputStream()) {
+                    while (!closed && in.read(buffer) >= 0) {
+                        // The input-only client does not render frames or handle server state.
+                    }
+                } catch (Exception ignored) {
+                    // The writer reports the actionable disconnect; draining is best-effort.
+                } finally {
+                    close();
+                }
+            }, "media-panel-drain");
+            reader.setDaemon(true);
+            reader.start();
+        }
+
+        void close() {
+            closed = true;
+            try {
+                socket.close();
+            } catch (Exception ignored) {
+            }
+        }
     }
 }

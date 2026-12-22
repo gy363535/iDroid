@@ -62,19 +62,40 @@ public final class BackgroundService extends Service {
             start(app);
             return;
         }
-        BackgroundMediaQueue.execute(() -> retireBackgroundMedia(app));
+        BackgroundMediaQueue.execute(() -> {
+            retireBackgroundMedia(app);
+            reconcileForegroundTypeAfterRetire(app);
+        });
     }
 
     /** Stop background-only media channels while preserving a visible panel's foreground audio. */
     static void retireBackgroundMedia(Context app) {
         synchronized (AudioLink.class) {
             PlaybackController.stopLive();
+            MediaCommander.deactivate();
             if (AudioLink.hasStartedPanel()) {
                 AudioLink.effectsChanged();
             } else {
                 AudioLink.stopLive();
             }
         }
+    }
+
+    /**
+     * A settings disable is serialized after media retirement. Downgrade the live service from
+     * mediaPlayback to its ordinary special-use type once the current guest generation is still
+     * owned; a stopping/replaced service removes its foreground notification instead.
+     */
+    private static void reconcileForegroundTypeAfterRetire(Context app) {
+        BackgroundService s = running;
+        if (s == null) return;
+        boolean ownsCurrentGuest;
+        synchronized (Kernel.class) {
+            ownsCurrentGuest = running == s && !s.destroyed && s.ownedGeneration >= 0
+                    && s.ownedDevice == Device.current(app)
+                    && s.ownedGeneration == Kernel.generation() && Kernel.guestAlive();
+        }
+        if (ownsCurrentGuest) s.mainHandler.post(s::refreshForegroundType);
     }
 
     /** The system has ended: the notification goes, and the process is no longer held. */
@@ -119,6 +140,51 @@ public final class BackgroundService extends Service {
         return running != null;
     }
 
+    private void createRunningChannel() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.running_channel),
+                NotificationManager.IMPORTANCE_LOW));  // (MIN makes the system add a louder notice)
+    }
+
+    private Notification buildRunningNotification(Device device) {
+        CharSequence title = device.words(getString(R.string.running_title));
+        PendingIntent open = PendingIntent.getActivity(this, 0,
+                new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE);
+        return new Notification.Builder(this, CHANNEL)
+                .setSmallIcon(R.drawable.ic_launcher_monochrome)
+                .setContentTitle(title)
+                .setContentText(getString(R.string.running_text))
+                .setContentIntent(open)
+                .setOngoing(true)
+                .build();
+    }
+
+    private void startForeground(Device device, Notification notification) {
+        boolean mediaType = BackgroundPlaybackPolicy.retainAfterStop(device.ios(),
+                OneTouchAudio.backgroundEnabled(this));
+        if (Build.VERSION.SDK_INT >= 29) {
+            // Only an opted-in iOS media session claims the mediaPlayback FGS type. Other
+            // guests and the disabled-switch transition keep specialUse only.
+            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+            if (mediaType) type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
+            android.util.Log.i("iDroidFgs", "startForeground type=0x" + Integer.toHexString(type)
+                    + " mediaPlayback=" + mediaType + " ios=" + device.ios());
+            startForeground(NOTIFICATION, notification, type);
+        } else {
+            android.util.Log.i("iDroidFgs", "startForeground legacy mediaPlayback=" + mediaType);
+            startForeground(NOTIFICATION, notification);
+        }
+    }
+
+    /** Reconcile the FGS type after the background-media preference changes while running. */
+    private void refreshForegroundType() {
+        if (destroyed) return;
+        Device device = Device.current(this);
+        createRunningChannel();
+        startForeground(device, buildRunningNotification(device));
+    }
+
     @Override
     protected void attachBaseContext(Context base) {
         super.attachBaseContext(AppLanguage.wrap(base));
@@ -128,30 +194,8 @@ public final class BackgroundService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         running = this;
         Device currentDevice = Device.current(this);
-        CharSequence title = currentDevice.words(getString(R.string.running_title));
-        NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel(CHANNEL, getString(R.string.running_channel),
-                NotificationManager.IMPORTANCE_LOW));  // (MIN makes the system add a louder notice)
-        PendingIntent open = PendingIntent.getActivity(this, 0,
-                new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                PendingIntent.FLAG_IMMUTABLE);
-        Notification n = new Notification.Builder(this, CHANNEL)
-                .setSmallIcon(R.drawable.ic_launcher_monochrome)
-                .setContentTitle(title)
-                .setContentText(getString(R.string.running_text))
-                .setContentIntent(open)
-                .setOngoing(true)
-                .build();
-        if (Build.VERSION.SDK_INT >= 29) {
-            // Only an opted-in iOS media session claims the mediaPlayback FGS type. Other
-            // guests still use the pre-existing special-use guest-runtime service type.
-            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
-            if (currentDevice.ios() && OneTouchAudio.backgroundEnabled(this))
-                type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
-            startForeground(NOTIFICATION, n, type);
-        } else {
-            startForeground(NOTIFICATION, n);
-        }
+        createRunningChannel();
+        startForeground(currentDevice, buildRunningNotification(currentDevice));
 
         int requestedGeneration = intent == null ? -1 : intent.getIntExtra(EXTRA_GENERATION, -1);
         String requestedName = intent == null ? "" : intent.getStringExtra(EXTRA_DEVICE);
@@ -220,6 +264,7 @@ public final class BackgroundService extends Service {
             // newly created channels enabled after the queued disable reconciliation.
             if (!OneTouchAudio.backgroundEnabled(app)) {
                 retireBackgroundMedia(app);
+                mainHandler.post(this::refreshForegroundType);
                 return;
             }
             // The boot worker can lose its Activity generation when HOME is pressed before

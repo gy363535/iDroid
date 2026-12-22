@@ -1153,6 +1153,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        MediaCommander.attachForeground(link);
         synchronized (AudioLink.class) {
             audioStartAllowed = true;
             AudioLink.panelStarted(this);
@@ -1558,6 +1559,7 @@ public final class MainActivity extends Activity {
                 PlaybackController.stopLive();
             }
         }
+        MediaCommander.detachForeground(link);
         link.stop();
         if (homeReady != null) homeReady.stop();
         if (macExternal != null) macExternal.stop();
