@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PR4329 Media Session Test</title>
+<style>
+  html,body{margin:0;height:100%;background:#10131a;color:#f5f7fb;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+  body{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:28px;padding:36px;box-sizing:border-box;text-align:center}
+  #track{font-size:88px;font-weight:800;letter-spacing:2px;line-height:1}
+  #title{font-size:30px;font-weight:700;color:#dce6ff}
+  #state{font-size:34px;font-weight:700;color:#79e2a9}
+  #time{font-size:28px;color:#aeb8cc;font-variant-numeric:tabular-nums}
+  #cmd{min-height:34px;font-size:24px;color:#ffd37a;word-break:break-all}
+  button{width:360px;height:104px;border:0;border-radius:28px;background:#2f6bff;color:white;font-size:38px;font-weight:800}
+  .row{display:flex;gap:18px}
+  .small{width:168px;background:#293142;font-size:30px}
+</style>
+</head>
+<body>
+  <div id="track">TRACK A</div>
+  <div id="title">PR4329 Track A / 392 Hz</div>
+  <div id="state">paused</div>
+  <div id="time">0.0 / 30.0</div>
+  <div id="cmd">waiting for media command</div>
+  <div class="row">
+    <button class="small" id="prev">上一首</button>
+    <button id="play">播放</button>
+    <button class="small" id="next">下一首</button>
+  </div>
+  <audio id="audio" preload="auto" playsinline></audio>
+<script>
+(function(){
+  const tracks = [
+    {src:'https://github.com/gy363535/iDroid/releases/download/pr4221-evidence-80abd/track-a-392.wav', title:'PR4329 Track A', artist:'392 Hz test tone', album:'PR4329 evidence'},
+    {src:'https://github.com/gy363535/iDroid/releases/download/pr4221-evidence-80abd/track-b-523.wav', title:'PR4329 Track B', artist:'523 Hz test tone', album:'PR4329 evidence'}
+  ];
+  let index = 0;
+  const audio = document.getElementById('audio');
+  const trackEl = document.getElementById('track');
+  const titleEl = document.getElementById('title');
+  const stateEl = document.getElementById('state');
+  const timeEl = document.getElementById('time');
+  const cmdEl = document.getElementById('cmd');
+  function logCmd(name){
+    const at = new Date().toISOString().slice(11,23);
+    cmdEl.textContent = at + ' mediaSession:' + name;
+    document.title = name + ' ' + index;
+  }
+  function metadata(){
+    if (!('mediaSession' in navigator)) return;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: tracks[index].title,
+      artist: tracks[index].artist,
+      album: tracks[index].album
+    });
+    navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
+  }
+  function render(){
+    trackEl.textContent = index === 0 ? 'TRACK A' : 'TRACK B';
+    titleEl.textContent = tracks[index].title + ' / ' + tracks[index].artist;
+    stateEl.textContent = audio.paused ? 'paused' : 'playing';
+    timeEl.textContent = audio.currentTime.toFixed(1) + ' / 30.0';
+    metadata();
+  }
+  async function play(){ logCmd('play'); try { await audio.play(); } catch(e) { cmdEl.textContent = 'play rejected: ' + e.message; } render(); }
+  function pause(){ logCmd('pause'); audio.pause(); render(); }
+  function toggle(){ audio.paused ? play() : pause(); }
+  function load(nextIndex, autoplay, command){
+    index = (nextIndex + tracks.length) % tracks.length;
+    audio.src = tracks[index].src + '?t=' + Date.now();
+    audio.load();
+    if (command) logCmd(command);
+    render();
+    if (autoplay) audio.play().then(render).catch(e => { cmdEl.textContent = 'switch play rejected: ' + e.message; });
+  }
+  function next(){ load(index + 1, !audio.paused, 'nexttrack'); }
+  function previous(){
+    if (audio.currentTime > 3 && !audio.ended) {
+      audio.currentTime = 0;
+      logCmd('previoustrack-restart');
+      render();
+    } else {
+      load(index - 1, !audio.paused, 'previoustrack');
+    }
+  }
+  document.getElementById('play').addEventListener('click', toggle);
+  document.getElementById('next').addEventListener('click', next);
+  document.getElementById('prev').addEventListener('click', previous);
+  audio.addEventListener('play', render);
+  audio.addEventListener('pause', render);
+  audio.addEventListener('timeupdate', render);
+  audio.addEventListener('ended', function(){ load(index + 1, false, 'ended'); });
+  if ('mediaSession' in navigator) {
+    const ms = navigator.mediaSession;
+    ms.setActionHandler('play', play);
+    ms.setActionHandler('pause', pause);
+    ms.setActionHandler('stop', pause);
+    ms.setActionHandler('nexttrack', next);
+    ms.setActionHandler('previoustrack', previous);
+  }
+  load(0, false, 'ready');
+  setInterval(render, 250);
+})();
+</script>
+</body>
+</html>
