@@ -191,10 +191,6 @@ final class Kernel {
         cmd.add(panelSocket);
         cmd.add("--audio-socket");
         cmd.add(AudioLink.socketPath(c).getPath());
-        if (device.ios()) {
-            cmd.add("--ringer-socket");
-            cmd.add(RingerLink.socketPath(c).getPath());
-        }
         cmd.add("--battery-socket");
         cmd.add(BatteryLink.socketPath(c).getPath());
         cmd.add("--torch-socket");
@@ -534,10 +530,8 @@ final class Kernel {
      */
     static synchronized void switchTo(Context c, Device d) {
         synchronized (bootLock) { ++generation; }  // retire even a watcher without a Process
-        controlsDetached = true;  // widget refresh posted by stopLive must observe no guest
+        controlsDetached = true;  // background commands must observe the detached guest state
         AudioLink.stopLive();  // device switch ends this guest's audio
-        RingerLink.stopLive();
-        NowPlayingLink.stopLive();
         PlaybackController.stopLive();
         BackgroundService.stop();
         WifiLink.stop();
@@ -554,7 +548,6 @@ final class Kernel {
         while (panelAnswers(c) && android.os.SystemClock.uptimeMillis() < deadline)
             android.os.SystemClock.sleep(50);
         Device.select(c, d);
-        MediaWidgetProvider.refresh(c);
     }
 
     static synchronized void offline(Context c) throws IOException {
@@ -863,12 +856,10 @@ final class Kernel {
         synchronized (bootLock) {
             if (boot != generation) return -1;  // the marker may already belong to another guest
             // Only a watcher of this boot may retire its links. A stale reattach watcher
-            // must not stop the audio or ringer channel of the guest that replaced it.
+            // must not stop the audio channel of the guest that replaced it.
             AudioLink.stopLive();
-            RingerLink.stopLive();
-            // Retire playback controls and metadata on every end path, including a
-            // reattached guest that vanished without a Process handle or shutdown marker.
-            NowPlayingLink.stopLive();
+            // Retire the MediaSession on every end path, including a reattached guest that
+            // vanished without a Process handle or shutdown marker.
             PlaybackController.stopLive();
             end = takeEnd(marker, status);
             if (end != End.UNKNOWN || child == null) {
@@ -876,7 +867,6 @@ final class Kernel {
                 ++generation;
             }
         }
-        MediaWidgetProvider.refresh(app);
         if (end == End.UNKNOWN) {
             if (child != null) closeVideo();  // leave unexpected exits to the boot watcher
             WifiLink.stop();
@@ -959,10 +949,8 @@ final class Kernel {
 
     /** Powers the phone off: ends every guest process. */
     static synchronized void shutdown() {
-        controlsDetached = true;  // publish disabled widget state before asynchronous session teardown
+        controlsDetached = true;  // background commands must observe terminal guest state
         AudioLink.stopLive();
-        RingerLink.stopLive();
-        NowPlayingLink.stopLive();
         PlaybackController.stopLive();
         BackgroundService.stop();
         WifiLink.stop();

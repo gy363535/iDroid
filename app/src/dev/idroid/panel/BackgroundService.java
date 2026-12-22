@@ -34,9 +34,6 @@ public final class BackgroundService extends Service {
 
     private static volatile BackgroundService running;
 
-    // Android's ring/silent switch is iOS's ring/silent toggle. Observe it from the service
-    // so it keeps following the guest while the panel Activity is in the background.
-    private android.content.BroadcastReceiver ringerMode;
     private int ownedGeneration = -1;
     private Device ownedDevice;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -72,14 +69,12 @@ public final class BackgroundService extends Service {
     static void retireBackgroundMedia(Context app) {
         synchronized (AudioLink.class) {
             PlaybackController.stopLive();
-            NowPlayingLink.stopLive();
             if (AudioLink.hasStartedPanel()) {
                 AudioLink.effectsChanged();
             } else {
                 AudioLink.stopLive();
             }
         }
-        MediaWidgetProvider.refresh(app);
     }
 
     /** The system has ended: the notification goes, and the process is no longer held. */
@@ -130,14 +125,6 @@ public final class BackgroundService extends Service {
     }
 
     @Override
-    public void onCreate() {
-        super.onCreate();
-        // startForegroundService is sent on every successful boot, so onStartCommand runs
-        // many times for one service instance. The Android switch has to be watched once.
-        startRingerWatch();
-    }
-
-    @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         running = this;
         Device currentDevice = Device.current(this);
@@ -156,11 +143,10 @@ public final class BackgroundService extends Service {
                 .setOngoing(true)
                 .build();
         if (Build.VERSION.SDK_INT >= 29) {
-            // watchOS has no guest speaker driver and starts no AudioLink; do not claim an
-            // active media-playback FGS type for that guest. Phone/tablet guests use the type
-            // while the boot service keeps their process and audio alive.
+            // Only an opted-in iOS media session claims the mediaPlayback FGS type. Other
+            // guests still use the pre-existing special-use guest-runtime service type.
             int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
-            if (currentDevice != Device.WATCH)
+            if (currentDevice.ios() && OneTouchAudio.backgroundEnabled(this))
                 type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
             startForeground(NOTIFICATION, n, type);
         } else {
@@ -242,9 +228,7 @@ public final class BackgroundService extends Service {
             AudioLink reader = AudioLink.obtain(app, AudioLink.socketPath(app));
             reader.start(app, AudioLink.socketPath(app));
             AudioLink.effectsChanged();
-            RingerLink.start(app);
             PlaybackController.start(app);
-            NowPlayingLink.start(app);
         }
     }
 
@@ -267,29 +251,6 @@ public final class BackgroundService extends Service {
         if (!BackgroundStartState.mayRemoveForeground(true, stopped)) return;
         if (running == this) running = null;
         stopForeground(STOP_FOREGROUND_REMOVE);
-    }
-
-    private void startRingerWatch() {
-        if (ringerMode != null) return;
-        ringerMode = new android.content.BroadcastReceiver() {
-            @Override public void onReceive(Context c, Intent intent) {
-                boolean ring = ((android.media.AudioManager) c.getSystemService(Context.AUDIO_SERVICE))
-                        .getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL;
-                // A broadcast runs on Android's main thread. It only updates a channel that
-                // a successful boot already started; it must not create one after guest end.
-                RingerLink.updateIfActive(ring);
-            }
-        };
-        android.content.IntentFilter f =
-                new android.content.IntentFilter(android.media.AudioManager.RINGER_MODE_CHANGED_ACTION);
-        try {
-            if (Build.VERSION.SDK_INT >= 33)
-                registerReceiver(ringerMode, f, Context.RECEIVER_NOT_EXPORTED);
-            else registerReceiver(ringerMode, f);
-        } catch (RuntimeException e) {
-            ringerMode = null;
-            Log.w("iDroid", "cannot watch Android's ring/silent switch", e);
-        }
     }
 
     @Override
@@ -327,11 +288,6 @@ public final class BackgroundService extends Service {
     public void onDestroy() {
         destroyed = true;
         mainHandler.removeCallbacksAndMessages(null);
-        if (ringerMode != null) {
-            try { unregisterReceiver(ringerMode); }
-            catch (IllegalArgumentException ignored) { }
-            ringerMode = null;
-        }
         final int destroyedGeneration = ownedGeneration;
         // Serialize destruction with queued boot/settings reconciliation. Otherwise a start
         // task that already passed its destroyed check could recreate a link after immediate
@@ -339,12 +295,10 @@ public final class BackgroundService extends Service {
         BackgroundMediaQueue.execute(() -> {
             if (destroyedGeneration != Kernel.generation() && Kernel.guestAlive()) return;
             PlaybackController.stopLive();
-            NowPlayingLink.stopLive();
             // Kernel's terminal/switch paths normally retire these first. If this service owned
             // the current generation (or no replacement guest is alive), make destruction a final
             // cleanup too; never tear down links belonging to a newer generation.
             AudioLink.stopLive();
-            RingerLink.stopLive();
         });
         if (running == this) running = null;
         super.onDestroy();

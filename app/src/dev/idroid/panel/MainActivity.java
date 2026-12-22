@@ -321,7 +321,6 @@ public final class MainActivity extends Activity {
         end = restart -> {
             // The guest system ended (shutdown or restart): close its links here.
             AudioLink.stopLive();
-            RingerLink.stopLive();
             if (!restart) {
                 runOnUiThread(this::finishAndRemoveTask);
                 return;
@@ -1174,6 +1173,8 @@ public final class MainActivity extends Activity {
         syncDisplayRefreshRate(startDisplay);
         final android.content.Context app = getApplicationContext();
         final PanelLink startLink = link;
+        // Seed PanelLink's ringer record before its connect handshake, matching mainline.
+        startLink.ringer(audio.getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL);
         syncMacDisplay();
         if (!watch && !mac) {
             getSystemService(android.hardware.input.InputManager.class).registerInputDeviceListener(inputDevices, volumeHandler);
@@ -1193,7 +1194,6 @@ public final class MainActivity extends Activity {
                 Kernel.State state = Kernel.boot(app);
                 if (state != Kernel.State.RUNNING) {
                     AudioLink.stopLive();
-                    RingerLink.stopLive();
                     BackgroundService.stop(Kernel.generation());
                     boolean gpu = state == Kernel.State.FAILED && Kernel.gpuRequired();
                     runOnUiThread(() -> showBootFailure(startLink, state, gpu));
@@ -1228,32 +1228,11 @@ public final class MainActivity extends Activity {
                         AudioLink.stopLive();
                     }
                 }
-                // Ring/silent synchronization is an iPhone/iPad HID control on its dedicated
-                // frame-free socket. It starts only after a successful iOS boot and is retired
-                // for watch/Mac/guest-end paths so it cannot outlive its guest.
-                if (link == startLink) {
-                    if (Device.current(app).ios()) {
-                        RingerLink.start(app);
-                        // Serialize session creation with the settings switch and service start
-                        // queue; recheck both the user preference and guest generation when the
-                        // queued boot task actually runs.
-                        BackgroundMediaQueue.execute(() -> {
-                            synchronized (Kernel.class) {
-                                boolean stillCurrent = bootedGeneration == Kernel.generation()
-                                        && Kernel.guestAlive();
-                                if (!stillCurrent
-                                        || !OneTouchAudio.retainAudioInBackground(app, bootedDevice)) {
-                                    BackgroundService.retireBackgroundMedia(app);
-                                    return;
-                                }
-                                NowPlayingLink.start(app);
-                                PlaybackController.start(app);
-                            }
-                        });
-                    } else {
-                        RingerLink.stopLive();
-                        BackgroundMediaQueue.execute(() -> BackgroundService.retireBackgroundMedia(app));
-                    }
+                // The foreground Activity owns ringer synchronization over the ordinary panel
+                // connection. Background media retention itself is owned by BackgroundService.
+                if (link == startLink && Device.current(app).ios()) {
+                    startLink.ringer(audio.getRingerMode()
+                            == android.media.AudioManager.RINGER_MODE_NORMAL);
                 }
             }
             // The Mac has no SendToAndroid poller. Refresh Android's cached roots after repair.
@@ -1342,10 +1321,8 @@ public final class MainActivity extends Activity {
             boolean ring = ((android.media.AudioManager) context.getSystemService(
                     android.content.Context.AUDIO_SERVICE))
                     .getRingerMode() == android.media.AudioManager.RINGER_MODE_NORMAL;
-            // The same channel the service uses: a foreground transition cannot be
-            // overtaken by an older background write on another connection. Broadcasts
-            // before boot or after guest end do not create a guest connection.
-            RingerLink.updateIfActive(ring);
+            // PanelLink is inactive after onStop and its writer ignores this until reconnect.
+            link.ringer(ring);
         }
     };
 
@@ -1573,17 +1550,11 @@ public final class MainActivity extends Activity {
         synchronized (AudioLink.class) {
             audioStartAllowed = false;
             AudioLink.panelStopped(this);
-            if (retainAudioInBackground) {
-                // The guest keeps running in the background; its speaker link is process-wide and
-                // is retired when the guest system ends, not here. Cutting it here silenced the
-                // guest after Android Home / screen lock.
-                maybeRequestMediaWidget();
-            } else {
+            if (!retainAudioInBackground) {
                 // Background listening is off: leave immediately even if PCM is still active.
                 // Permanent focus-loss state is burst-scoped and is abandoned with this claim;
                 // the next foreground start gets a fresh burst and focus request.
                 AudioLink.stopLive();
-                NowPlayingLink.stopLive();
                 PlaybackController.stopLive();
             }
         }
@@ -1596,23 +1567,6 @@ public final class MainActivity extends Activity {
         link = new PanelLink(panel, this, gamepad);
         panel.setLink(link);
         super.onStop();
-    }
-
-    private void maybeRequestMediaWidget() {
-        if (!OneTouchAudio.shouldAskForWidget(this)) return;
-        try {
-            android.appwidget.AppWidgetManager manager =
-                    getSystemService(android.appwidget.AppWidgetManager.class);
-            android.content.ComponentName provider =
-                    new android.content.ComponentName(this, MediaWidgetProvider.class);
-            if (manager == null || !manager.isRequestPinAppWidgetSupported()) return;
-            // Android has no rejection callback. Record that the system confirmation was shown
-            // so automatic prompting does not repeat after Home/lock; Settings can ask again.
-            OneTouchAudio.setAutoPromptAsked(this, true);
-            manager.requestPinAppWidget(provider, null, null);
-        } catch (RuntimeException ignored) {
-            // Some launchers disable pinning; the Settings row remains the manual fallback.
-        }
     }
 
     @Override

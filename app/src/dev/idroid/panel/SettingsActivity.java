@@ -1120,14 +1120,9 @@ public final class SettingsActivity extends Activity {
                                 + "混音 杜比 全景声",
                         Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
                 indexSetting(R.string.settings_background_audio,
-                        "background listen playback media controls widget now playing "
-                                + "后台 听歌 播放 播控 桌面 组件 锁屏",
+                        "background listen playback media session controls lock screen "
+                                + "后台 听歌 播放 媒体 控制 锁屏",
                         Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
-                if (OneTouchAudio.backgroundEnabled(this)) {
-                    indexSetting(R.string.settings_media_widget,
-                            "home screen widget now playing media controls 桌面 组件 小部件 播控",
-                            Page.HARDWARE, R.drawable.ic_ui_home_hardware, blue);
-                }
                 indexSetting(R.string.settings_privilege,
                         "privilege shizuku root adb 权限 提权", Page.HARDWARE,
                         R.drawable.ic_ui_home_hardware, blue);
@@ -1718,14 +1713,8 @@ public final class SettingsActivity extends Activity {
                         // queue. Do not start links here based on isRunning(): a late service
                         // command or guest generation change could otherwise race the switch.
                         BackgroundService.applyMasterSwitch(getApplicationContext(), checked);
-                        MediaWidgetProvider.refresh(this);
                         button.post(this::render);
                     });
-            if (backgroundOn) {
-                row(g, getString(R.string.settings_media_widget),
-                        getString(R.string.settings_media_widget_detail),
-                        v -> requestMediaWidgetPin());
-            }
         }
         if (Device.current(this).ios()) {
             LinearLayout priv = group(null);
@@ -1738,32 +1727,6 @@ public final class SettingsActivity extends Activity {
                     v -> appPermissions());
         if (Build.VERSION.SDK_INT >= 37) {
             lanDetail = row(g, getString(R.string.net_lan), getString(lanSummary()), v -> manageLan());
-        }
-    }
-
-    private void requestMediaWidgetPin() {
-        if (tryRequestMediaWidgetPin()) return;
-        if (isFinishing() || isDestroyed()) return;
-        Dialogs.builder(this)
-                .setTitle(R.string.settings_media_widget_unsupported_title)
-                .setMessage(R.string.settings_media_widget_manual)
-                .setPositiveButton(android.R.string.ok, null)
-                .show();
-    }
-
-    private boolean tryRequestMediaWidgetPin() {
-        try {
-            android.appwidget.AppWidgetManager manager =
-                    getSystemService(android.appwidget.AppWidgetManager.class);
-            if (manager == null || !manager.isRequestPinAppWidgetSupported()) return false;
-            // A manual retry must not clear the one-shot automatic-prompt marker.
-            android.content.ComponentName provider =
-                    new android.content.ComponentName(this, MediaWidgetProvider.class);
-            return manager.requestPinAppWidget(provider, null, null);
-        } catch (RuntimeException ignored) {
-            // The launcher may reject pinned-widget requests even when the API reports support.
-            // Show the manual widget-picker path instead of leaving the row without feedback.
-            return false;
         }
     }
 

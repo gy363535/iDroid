@@ -335,56 +335,9 @@ benchmarking, and [docs/gpu/README.md](gpu/README.md) for driver workaround deep
   `locationd` can use the receiver. It resumes from the latest Android fix two seconds after
   the last receiver disconnects, allowing a short reconnect. Apps still ask `locationd`,
   which answers as the user allowed each of them.
-- **Audio playback, effects and background controls (`OneTouchAudio.java`, `AudioLink.java`).** The legacy `audio-effects` setting remains an independent foreground mixer/OEM-effects switch.
-  The separate `background_audio` switch gates retained background listening,
-  MediaSession/widget support and Now Playing relay; changing it never rewrites `audio-effects`.
-  An untouched older install with only `audio-effects=true` keeps that foreground mixer path but
-  is not migrated into background playback. When background listening is
-  enabled, a process-wide reader plays speaker audio through an Android `AudioTrack` after a
-  successful boot and survives Home/lock. When disabled, `MainActivity.onStop` releases
-  background-only media channels while a visible panel may retain its foreground reader. Start
-  and stop serialize on `BackgroundMediaQueue` and `AudioLink.class`, rechecking the current
-  service start token, guest generation and panel state so a late boot or delayed stop cannot
-  affect a newer guest. `AudioLink` tracks started panel Activities: external Settings runs in its
-  own task, and in split-screen/PiP the panel can remain started while the switch changes. In that
-  case turning background retention off keeps the visible foreground reader and rebuilds its
-  effects path instead of stopping audio with no matching `onStart`. The reader is always retired
-  on guest end, explicit shutdown/restart or device switch. On iPhone/iPad guests, the
-  reader registers its own audio/input routing callbacks for its full lifetime, enumerates a
-  controller headset before each track is routed, and replaces or clears that route after
-  background plug/unplug changes. iOS controls its own volume with the volume keys, and Android's
-  media volume scales on top. The normal-mixer path allows OEM processing such as Dolby Atmos;
-  the low-latency path preserves haptic-sync timing.
-- **Ring/silent state (`RingerLink.java`).** After an iPhone/iPad boot, the process publishes one
-  logical control channel and atomically seeds Android's current mode. Activity and
-  background-service broadcasts only update volatile state and enqueue writes on a background
-  writer thread. The channel connects to a dedicated `ringer.sock` (`--ringer-socket`) served by
-  the same HID-owning guest process as the panel; it carries only the 20-byte `IDKY` ringer
-  record and has no display writer, so background synchronization cannot trigger frame scans
-  or act as a visible panel client. A record that arrives before the HID sink is installed is
-  closed at the server so the writer reconnects and replays its latest position. A blocked read
-  detects EOF and reconnects with backoff, panel reconnection wakes a sleeping retry and replays
-  the current position, and guest end or device switch closes the channel. The same frame-free
-  HID socket accepts whitelisted consumer-page play/pause/next/previous records from the widget,
-  notification and MediaSession path (`MediaCommander.java`).
-- **Media widget and Now Playing (`MediaWidgetProvider.java`, `PlaybackController.java`,
-  `NowPlayingLink.java`).** Enabled iPhone/iPad users get an Android home-screen app widget and a
-  MediaStyle session with a notification ID separate from the foreground service notice; Mac and
-  Watch targets do not expose controls because their guests do not provide this control channel.
-  `Kernel.guestAlive()` tracks both owned processes and guests reattached from an earlier app
-  process, so transport actions are not rejected merely because `Kernel.started()` has no child
-  handle. Known paused/playing states send explicit Play/Pause consumer usages and suppress
-  redundant commands. Unknown third-party sources use a generic toggle for the system-generated
-  play/pause action and physical `MEDIA_PLAY_PAUSE`/headset events, while explicit Play and Pause
-  key events remain idempotent. Guest exit, reattached-guest exit, shutdown and device switch stop
-  Now Playing/playback state and refresh the widget so stale metadata and actions cannot outlive
-  the target. No Android-side audio is inserted. The guest reporter (`guest/nowplaying/idroid_nowplaying.m`) uses only the
-  public `MPMusicPlayerController.systemMusicPlayer` item, playback notifications and
-  `MPMediaItemArtwork`. Android connect/disconnect transitions are relayed as `'1'`/`'0'` control
-  bytes; `'1'` clears packet deduplication and forces a fresh snapshot, while a failed kernel send
-  also emits `'0'`. Length-framed snapshots go to `/dev/idroid-nowplaying` and the kernel relays
-  opaque bytes to the app-private `nowplaying.sock`. Third-party apps without a public
-  system-music item expose transport controls only, and lyrics/private app databases are not read.
+- **Audio (`AudioLink.java`).** Plays speaker audio from the audio link through an Android
+  `AudioTrack` while the app is on screen. iOS controls its own volume with the volume keys,
+  and Android's media volume scales on top.
 - **Haptics (`HapticLink.java`).** iOS synthesizes its haptics as a waveform and plays it on an
   audio device with the UID `Actuator`, which the speaker's driver has too (`guest/audio`). The
   driver opens `/dev/idroid-haptic` while iOS runs that device, and `ikernel` connects it to
