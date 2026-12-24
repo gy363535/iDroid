@@ -247,9 +247,9 @@
     <string name="settings_right_edge_home">Right-edge back gesture goes Home</string>
     <string name="settings_right_edge_home_on">Swiping in from Android\'s right edge presses iOS Home instead of reaching iOS</string>
     <string name="settings_right_edge_home_off">Right-edge swipes are excluded from Android Back and forwarded to iOS</string>
-    <string name="settings_pin_screen">Pin screen to block Android gestures</string>
-    <string name="settings_pin_screen_on">Requests Android Screen Pinning when opened, blocking Android Home, Recents, and notification shade swipes</string>
-    <string name="settings_pin_screen_off">Android system gestures remain active at the top and bottom edges</string>
+    <string name="settings_pin_screen">Prevent accidental swipes</string>
+    <string name="settings_pin_screen_on">Screen Pinning is on by default to make accidental swipes out of the guest nearly impossible. Can be turned off manually.</string>
+    <string name="settings_pin_screen_off">Screen Pinning is off; top and bottom swipes can leave the guest by accident</string>
     <string name="location_access">Android location permission</string>
     <string name="location_allowed">Allowed. Each app also needs permission in the guest.</string>
     <string name="location_denied">Off. To use your location in Maps, open Permissions → Location and allow access while using iDroid.</string>

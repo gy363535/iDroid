@@ -825,7 +825,7 @@ public class MainActivity extends Activity {
 
     private boolean wantsScreenPin() {
         return Device.current(this) == Device.PHONE
-                && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIN_SCREEN, false);
+                && getSharedPreferences("panel", MODE_PRIVATE).getBoolean(PIN_SCREEN, true);
     }
 
     /** Whether Android Screen Pinning (Lock Task Mode) is currently active for this task. */

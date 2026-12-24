@@ -245,9 +245,9 @@
     <string name="settings_right_edge_home">右边缘返回手势回到主屏幕</string>
     <string name="settings_right_edge_home_on">从安卓右边缘向内滑动会回到 iOS 主屏幕，不会传给 iOS</string>
     <string name="settings_right_edge_home_off">右边缘的滑动不触发安卓返回，直接交给 iOS</string>
-    <string name="settings_pin_screen">固定屏幕以阻止安卓手势</string>
-    <string name="settings_pin_screen_on">打开时请求安卓固定屏幕，阻止安卓的回到桌面、最近任务和通知栏下拉手势</string>
-    <string name="settings_pin_screen_off">安卓系统手势在顶部和底部边缘仍然有效</string>
+    <string name="settings_pin_screen">防误触</string>
+    <string name="settings_pin_screen_on">打开应用固定开关，默认启用应用固定，以达到在客体内极难误触的效果，可手动关闭。</string>
+    <string name="settings_pin_screen_off">已关闭应用固定，上下滑可能误触退出客体内应用</string>
     <string name="location_access">Android 定位权限</string>
     <string name="location_allowed">已允许。还需在客体系统中为各应用授权。</string>
     <string name="location_denied">未允许。如需在地图中定位，请点按此处，进入“权限 → 位置信息”，允许仅在使用 iDroid 时访问。</string>

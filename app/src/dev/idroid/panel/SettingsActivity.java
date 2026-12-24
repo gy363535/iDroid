@@ -1183,24 +1183,11 @@ public final class SettingsActivity extends Activity {
                             "picture in picture floating window 画中画 小窗 悬浮窗", Page.CONTROLS,
                             R.drawable.ic_ui_home_controls, purple);
                 }
-                if (Build.VERSION.SDK_INT >= 30) {
-                    indexSetting(R.string.settings_nav_bar,
-                            "navigation bar gesture 导航栏 手势 返回", Page.CONTROLS,
-                            R.drawable.ic_ui_home_controls, purple);
-                    indexSetting(R.string.settings_status_room,
-                            "status bar room gesture top 状态栏 顶部 留白 手势", Page.CONTROLS,
-                            R.drawable.ic_ui_home_controls, purple);
-                    if (!getSharedPreferences("panel", MODE_PRIVATE).getBoolean(MainActivity.NAV_BAR, false)) {
-                        indexSetting(R.string.settings_bottom_room,
-                                "bottom gesture room home bar 底部 手势 留白", Page.CONTROLS,
-                                R.drawable.ic_ui_home_controls, purple);
-                    }
-                }
                 indexSetting(R.string.settings_right_edge_home,
                         "right edge back gesture home 右边缘 返回 手势 主屏幕", Page.CONTROLS,
                         R.drawable.ic_ui_home_controls, purple);
                 indexSetting(R.string.settings_pin_screen,
-                        "pin screen lock task block gestures 固定屏幕 屏蔽手势", Page.CONTROLS,
+                        "pin screen lock task block gestures 防误触 固定屏幕 固定应用 屏蔽手势 黑边 导航栏", Page.CONTROLS,
                         R.drawable.ic_ui_home_controls, purple);
                 indexSetting(R.string.stop_on_remove,
                         "recent tasks swipe close 最近任务 划掉 关闭", Page.CONTROLS,
@@ -1768,32 +1755,6 @@ public final class SettingsActivity extends Activity {
                         button.post(this::render);  // (not inside the switch's own callback)
                     });
         }
-        if (current == Device.PHONE && android.os.Build.VERSION.SDK_INT >= 30) {
-            android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
-            boolean on = prefs.getBoolean(MainActivity.NAV_BAR, false);
-            ui.switchRow(g, getString(R.string.settings_nav_bar),
-                    getString(on ? R.string.settings_nav_bar_on : R.string.settings_nav_bar_off), on,
-                    (button, checked) -> {
-                        prefs.edit().putBoolean(MainActivity.NAV_BAR, checked).apply();
-                        button.post(this::render);
-                    });
-            boolean room = prefs.getBoolean(MainActivity.STATUS_ROOM, false);
-            ui.switchRow(g, getString(R.string.settings_status_room),
-                    getString(room ? R.string.settings_status_room_on : R.string.settings_status_room_off), room,
-                    (button, checked) -> {
-                        prefs.edit().putBoolean(MainActivity.STATUS_ROOM, checked).apply();
-                        button.post(this::render);
-                    });
-            if (!on) {
-                boolean bottomRoom = prefs.getBoolean(MainActivity.BOTTOM_ROOM, false);
-                ui.switchRow(g, getString(R.string.settings_bottom_room),
-                        getString(bottomRoom ? R.string.settings_bottom_room_on : R.string.settings_bottom_room_off),
-                        bottomRoom, (button, checked) -> {
-                            prefs.edit().putBoolean(MainActivity.BOTTOM_ROOM, checked).apply();
-                            button.post(this::render);
-                        });
-            }
-        }
         if (current == Device.PHONE) {
             android.content.SharedPreferences prefs = getSharedPreferences("panel", MODE_PRIVATE);
             boolean rightHome = prefs.getBoolean(MainActivity.RIGHT_EDGE_HOME, true);
@@ -1803,7 +1764,7 @@ public final class SettingsActivity extends Activity {
                         prefs.edit().putBoolean(MainActivity.RIGHT_EDGE_HOME, checked).apply();
                         button.post(this::render);
                     });
-            boolean pinScreen = prefs.getBoolean(MainActivity.PIN_SCREEN, false);
+            boolean pinScreen = prefs.getBoolean(MainActivity.PIN_SCREEN, true);
             ui.switchRow(g, getString(R.string.settings_pin_screen),
                     getString(pinScreen ? R.string.settings_pin_screen_on : R.string.settings_pin_screen_off),
                     pinScreen, (button, checked) -> {
